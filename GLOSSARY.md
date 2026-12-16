@@ -50,3 +50,9 @@ _Avoid_: Source (reserved for review-log sources)
 **Suspended**:
 An Item the Learner has paused. None of its Cards come due until it's resumed.
 _Avoid_: Disabled, archived
+
+## Progress
+
+**Level**:
+How advanced the Learner is in one Target language, set by the Learner on that language's native scale: an HSK 3.0 band (1–9) for Chinese, a CEFR level (A1–C2) for Dutch. Agents pitch their language to it.
+_Avoid_: Difficulty, proficiency, grade
