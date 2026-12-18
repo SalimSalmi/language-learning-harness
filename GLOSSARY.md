@@ -40,7 +40,7 @@ A Card that shows English and asks for the Target language.
 _Avoid_: Reverse card, backward card
 
 **Learner note**:
-Free text the Learner writes on an Item, shared by both of its Cards.
+Free text on an Item, shared by both of its Cards. Written by the Learner, or added by the Tutor when helpful; the Learner can edit all of it.
 _Avoid_: Note (alone), annotation
 
 **Origin**:
@@ -50,6 +50,37 @@ _Avoid_: Source (reserved for review-log sources)
 **Suspended**:
 An Item the Learner has paused. None of its Cards come due until it's resumed.
 _Avoid_: Disabled, archived
+
+## Conversation
+
+**Conversation**:
+A saved, resumable chat between the Learner and the Partner about one Scenario. Records the Level it started at.
+
+**Scenario**:
+The setting, the Partner's role, the Learner's role and an optional goal for a Conversation, built from a topic.
+_Avoid_: Prompt, setup
+
+**Partner**:
+The agent the Learner converses with in the Target language.
+_Avoid_: Training agent, bot, AI
+
+**Evaluator**:
+The agent that reads along with a Conversation, judges the Learner's turns and makes Proposals.
+
+**Coach**:
+The agent the Partner calls when a Learner message is clearly wrong or the Learner asks for help. It writes the Feedback.
+_Avoid_: Feedback agent, corrector
+
+**Feedback**:
+Out-of-character help from the Coach, shown inline in the Conversation, with a corrected version and a short English explanation.
+_Avoid_: Intervention, correction (a Correction is an Item)
+
+**Proposal**:
+An Item the Evaluator suggests adding, which the Learner accepts or dismisses.
+_Avoid_: Suggestion
+
+**Tutor**:
+The agent the Learner asks questions about the language. It can add Items and Learner notes.
 
 ## Progress
 
