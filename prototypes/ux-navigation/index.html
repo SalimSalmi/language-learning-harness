@@ -27,6 +27,11 @@ h1,h2,h3{margin:0 0 8px}h1{font-size:22px}h2{font-size:17px}h3{font-size:14px}
 .pop{position:absolute;z-index:20;width:280px;background:#fff;border:1px solid #d1d1d6;border-radius:10px;box-shadow:0 8px 24px #0002;padding:12px}
 table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid #eee}
 rt{font-size:10px;color:#8e8e93}
+.dnav{position:fixed;left:0;top:0;bottom:0;width:84px;background:#fff;border-right:1px solid #e5e5ea;display:flex;flex-direction:column;align-items:center;padding:12px 0;gap:4px;z-index:10}
+.dnav .t{width:72px;padding:8px 0;text-align:center;border-radius:10px;cursor:pointer;font-size:11px}.dnav .t b{display:block;font-size:20px;font-weight:400}.dnav .t.on{background:#e8f0fe;color:#0a63d8}
+.dmain{margin-left:84px;min-height:100vh}.dbubble{bottom:24px}
+@media(max-width:799px){.dnav{top:auto;right:0;width:auto;height:62px;flex-direction:row;justify-content:space-around;border-right:none;border-top:1px solid #e5e5ea;padding:0}
+ .dnav .grow{display:none}.dmain{margin-left:0;padding-bottom:70px}.dbubble{bottom:76px!important}#sw{bottom:140px}.dtray{bottom:66px!important}}
 #sw{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:#111;color:#fff;border-radius:99px;padding:6px 8px;display:flex;gap:8px;align-items:center;box-shadow:0 4px 16px #0006;z-index:99;font-size:13px}
 #sw button{background:#333;color:#fff;border:none;border-radius:99px;width:28px;height:28px;padding:0}
 </style></head><body><div id="app"></div><div id="sw"></div>
@@ -76,11 +81,11 @@ const L = {
   },
 };
 const SCREENS = [['home','Today'],['review','Review'],['convo','Conversations'],['cards','Cards'],['progress','Progress'],['settings','Settings']];
-const VARIANTS = {A:'Sidebar + popovers + tutor drawer', B:'Home hub + bottom sheets + tutor bubble', C:'Language tabs + inspector panel'};
+const VARIANTS = {A:'Sidebar + popovers + tutor drawer', B:'Home hub + bottom sheets + tutor bubble', C:'Language tabs + inspector panel', D:'Combined: nav bar, convo list, B chat, tutor bubble, settings menu'};
 
 // ---------- state (memory only) ----------
 const S = { v:new URLSearchParams(location.search).get('variant')||'A', lang:'nl', screen:'convo', sel:null, tutor:false,
-  tmsgs:[], chips:[], done:{}, flip:false, ci:0, insp:'proposals', pinyin:true, trayOpen:false };
+  tmsgs:[], chips:[], done:{}, flip:false, ci:0, insp:'proposals', pinyin:true, trayOpen:false, conv:null, settings:false };
 const D = () => L[S.lang];
 
 // ---------- shared content bits (layouts differ per variant) ----------
@@ -199,9 +204,41 @@ function VariantC(){
   return `<div style="display:flex;flex-direction:column;height:100vh">${tabs}${nav}<div style="flex:1;display:flex;min-height:0"><main style="flex:1;overflow:auto;padding:24px">${main}</main>${insp}</div></div>`;
 }
 
+// ---------- Variant D: what the Learner picked from A/B/C ----------
+// Main-function bar: left rail on wide windows, bottom tabs on narrow (CSS only). Settings is a separate menu and holds the language switch.
+// Conversations has a list (history + new) before the chat. Chat, proposal tray, bottom sheet and tutor bubble come from B.
+const PAST = { nl:[['At the bakery','today · 3 Proposals open'],['Asking for directions','Tue · A2'],['Weekend plans','last week · A2'],['At the doctor','2 weeks ago · A1']],
+               zh:[['At a café','today · 3 Proposals open'],['Taking a taxi','Mon · HSK 3'],['Meeting a colleague','last week · HSK 2']] };
+function VariantD(){
+  if(!['review','convo','cards','progress'].includes(S.screen)) S.screen='review';
+  const tabs=[['review','⟲','Review'],['convo','💬','Conversations'],['cards','▤','Cards'],['progress','📈','Progress']];
+  const nav = `<nav class="dnav">${tabs.map(([k,i,n])=>`<div class="t ${S.screen===k&&!S.settings?'on':''}" data-act="go" data-k="${k}"><b>${i}</b>${n}${k==='review'?` (${D().due})`:''}</div>`).join('')}
+    <div class="grow"></div><div class="t ${S.settings?'on':''}" data-act="settings"><b>⚙︎</b>${D().flag} Settings</div></nav>`;
+  let body;
+  if(S.settings) body = `<div style="max-width:560px;margin:24px auto;padding:0 16px"><h1>Settings</h1>
+    <div class="card col"><h3>Language</h3><div class="row">${Object.entries(L).map(([k,l])=>`<button data-act="lang" data-k="${k}" style="flex:1;padding:10px;${k===S.lang?'background:#111;color:#fff':''}">${l.flag} ${l.name}</button>`).join('')}</div>
+    <div class="muted" style="font-size:12px">Cards, streak, stats and Conversations are per language.</div></div><div class="card" style="margin-top:12px">${settingsBody()}</div></div>`;
+  else if(S.screen==='convo' && !S.conv){
+    const pend = D().proposals.filter(p=>!S.done[S.lang+p.id]).length;
+    body = `<div style="max-width:680px;margin:24px auto;padding:0 16px"><h1>Conversations</h1>
+    <div class="card col"><h3>New conversation</h3><div class="row"><input class="grow" placeholder="Topic in English, e.g. at the train station"><button class="pri">Start</button></div>
+    <div class="row" style="flex-wrap:wrap">${['Returning a jacket','Booking a table','Small talk with a neighbour'].map(t=>`<button class="ghost" style="border:1px dashed #c7c7cc">${t}</button>`).join('')}<button class="ghost">↻</button></div></div>
+    <h3 style="margin-top:18px">Previous</h3><div class="card" style="padding:0">${PAST[S.lang].map(([t,m],i)=>`<div class="row" data-act="conv" data-k="${i}" style="cursor:pointer;padding:12px 14px;border-bottom:1px solid #eee"><div class="grow"><b>${t}</b><div class="muted" style="font-size:12px">${i===0?m.replace('3',pend):m}</div></div>›</div>`).join('')}</div></div>`;
+  } else if(S.screen==='convo'){
+    const pend = D().proposals.filter(p=>!S.done[S.lang+p.id]).length;
+    body = `<div style="max-width:680px;margin:0 auto;padding:12px 16px 140px"><div class="row" style="margin-bottom:8px"><button class="ghost" data-act="conv" data-k="">← Conversations</button></div>
+      <div class="muted" style="margin-bottom:10px">${D().scenario}</div>${transcript('misB')}</div>
+      <div class="card dtray" style="position:fixed;bottom:12px;left:50%;transform:translateX(-50%);width:min(640px,94vw);z-index:5"><div class="row" style="cursor:pointer" data-act="tray"><b class="grow">${pend} Proposals</b>${S.trayOpen?'▾':'▴'}</div>${S.trayOpen?proposalList():''}</div>`;
+  } else body = `<div style="max-width:760px;margin:24px auto;padding:0 16px">${screenBody()}</div>`;
+  const sheet = S.sel ? `<div style="position:fixed;inset:0;background:#0003;z-index:20" data-act="close"></div><div class="card" style="position:fixed;left:50%;transform:translateX(-50%);bottom:0;width:min(560px,100vw);border-radius:14px 14px 0 0;z-index:21;padding:20px 24px 80px">${selBody()}</div>` : '';
+  const bubble = S.tutor ? `<div class="card dbubble" style="position:fixed;right:16px;width:min(340px,92vw);z-index:30;box-shadow:0 8px 24px #0002"><div class="row"><b class="grow">Tutor</b><button class="ghost" data-act="tutor">–</button></div>${tutorBody()}</div>`
+    : `<button class="dbubble" data-act="tutor" style="position:fixed;right:16px;width:52px;height:52px;border-radius:50%;font-size:22px;box-shadow:0 4px 12px #0003;z-index:30">💬</button>`;
+  return nav + `<div class="dmain">${body}</div>` + sheet + bubble;
+}
+
 // ---------- render + events ----------
 function render(){
-  document.getElementById('app').innerHTML = ({A:VariantA,B:VariantB,C:VariantC}[S.v]||VariantA)();
+  document.getElementById('app').innerHTML = ({A:VariantA,B:VariantB,C:VariantC,D:VariantD}[S.v]||VariantA)();
   const ks = Object.keys(VARIANTS);
   document.getElementById('sw').innerHTML = `<button data-sw="-1">‹</button><span>${S.v} (${VARIANTS[S.v]})</span><button data-sw="1">›</button>`;
 }
@@ -216,8 +253,10 @@ document.addEventListener('click', e => {
   if(act==='word'||act==='mis'){ e.stopPropagation(); const r=el.getBoundingClientRect();
     S.sel={t:act==='word'?'word':'mistake', k, x:Math.min(r.left, innerWidth-300), y:r.bottom+window.scrollY+6};
     return render(); }
-  if(act==='go'){ S.screen=k; S.sel=null; S.flip=false; }
-  if(act==='lang'){ S.lang=k; S.sel=null; S.ci=0; S.flip=false; }
+  if(act==='settings'){ S.settings=true; S.sel=null; }
+  if(act==='conv') S.conv=k===''?null:k;
+  if(act==='go'){ S.settings=false; S.conv=null; S.screen=k; S.sel=null; S.flip=false; }
+  if(act==='lang'){ S.lang=k; S.sel=null; S.conv=null; S.ci=0; S.flip=false; }
   if(act==='tutor') S.tutor=!S.tutor;
   if(act==='tray') S.trayOpen=!S.trayOpen;
   if(act==='close') S.sel=null;
