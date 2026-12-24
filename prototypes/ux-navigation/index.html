@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE, throwaway. Answers "UX and navigation" (#12 on map #1).
+  Three structurally different takes on screens + navigation + how mistake
+  highlights, click-to-lookup and the Tutor behave. Switch with ?variant=A|B|C,
+  the bottom bar, or ← / →. Open by double-clicking. No persistence, mock data only.
+  Fixed by earlier decisions: Proposals show on the highlight AND in a tray;
+  Feedback is an inline block; Tutor is a temporary chat; adds show a chip with undo.
+-->
+<html lang="en"><head><meta charset="utf-8"><title>PROTOTYPE: UX and navigation</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 -apple-system,system-ui,sans-serif;color:#1c1c1e;background:#f5f5f7}
+button{font:inherit;cursor:pointer;border:1px solid #d1d1d6;background:#fff;border-radius:6px;padding:4px 10px}
+button.pri{background:#0a63d8;color:#fff;border-color:#0a63d8}button.ghost{border:none;background:none}
+input,textarea,select{font:inherit;padding:6px 8px;border:1px solid #d1d1d6;border-radius:6px}
+h1,h2,h3{margin:0 0 8px}h1{font-size:22px}h2{font-size:17px}h3{font-size:14px}
+.muted{color:#8e8e93}.row{display:flex;gap:8px;align-items:center}.col{display:flex;flex-direction:column;gap:8px}.grow{flex:1}
+.w{cursor:pointer;border-radius:3px}.w:hover{background:#e8f0fe}.w.sel{background:#cfe0fc}
+.mis{text-decoration:underline wavy #d70015;text-underline-offset:4px;cursor:pointer}
+.misB{background:#ffe3e3;border-radius:4px;padding:0 2px;cursor:pointer}.misB sup{color:#d70015;font-weight:600}
+.bubble{max-width:70%;padding:8px 12px;border-radius:12px;background:#fff;border:1px solid #e5e5ea;font-size:17px}
+.bubble.L{align-self:flex-end;background:#e8f0fe;border-color:#cfe0fc}
+.fb{align-self:stretch;border-left:4px solid #ff9f0a;background:#fff8eb;padding:8px 12px;border-radius:6px;font-size:13px}
+.ne{font-size:11px;color:#8e8e93;margin-top:2px}
+.card{background:#fff;border:1px solid #e5e5ea;border-radius:10px;padding:14px}
+.chip{display:inline-flex;gap:6px;align-items:center;background:#e3f6e8;border:1px solid #a7e0b5;border-radius:99px;padding:2px 10px;font-size:12px}
+.pop{position:absolute;z-index:20;width:280px;background:#fff;border:1px solid #d1d1d6;border-radius:10px;box-shadow:0 8px 24px #0002;padding:12px}
+table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid #eee}
+rt{font-size:10px;color:#8e8e93}
+#sw{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:#111;color:#fff;border-radius:99px;padding:6px 8px;display:flex;gap:8px;align-items:center;box-shadow:0 4px 16px #0006;z-index:99;font-size:13px}
+#sw button{background:#333;color:#fff;border:none;border-radius:99px;width:28px;height:28px;padding:0}
+</style></head><body><div id="app"></div><div id="sw"></div>
+<script>
+// ---------- mock data ----------
+const L = {
+  nl: { name:'Nederlands', flag:'🇳🇱', level:'A2', due:34, streak:12, convos:8, known:412,
+    scenario:'At the bakery. Partner: the baker. You: a customer buying breakfast.',
+    msgs:[
+      {r:'P', t:'Goedemorgen! Wat mag het zijn?'},
+      {r:'L', t:'Ik wil een brood en {{twee croissant|m1}}, alsjeblieft.'},
+      {r:'P', t:'Natuurlijk. Verder nog iets?'},
+      {r:'L', t:'{{Hoeveel het kost?|m2}}'},
+      {r:'F', m:'m2'},
+      {r:'P', t:'Hè? Probeer het nog eens!'},
+      {r:'L', t:'Hoeveel kost het?'},
+      {r:'P', t:'Vier euro vijftig. Het regent, heeft u een tasje nodig?'},
+      {r:'L', t:'Nee, ik heb een... umbrella? (I think tasje is a small bag)'},
+    ],
+    mistakes:{ m1:{orig:'twee croissant', fix:'twee croissants', why:'After a number the noun is plural: croissant → croissants.'},
+               m2:{orig:'Hoeveel het kost?', fix:'Hoeveel kost het?', why:'In a question the verb comes straight after the question word: kost before het.'} },
+    dict:{ goedemorgen:['goedemorgen','good morning','interj.'], brood:['brood','bread','het, n. · broden'], croissant:['croissant','croissant','de, n. · croissants'],
+      kost:['kosten','to cost','v. · kostte, gekost'], regent:['regenen','to rain','v. · regende, geregend'], tasje:['tas (dim. tasje)','bag, small bag','de, n. · tassen'],
+      hoeveel:['hoeveel','how much / how many','adv.'], nodig:['nodig','needed','adj. · nodig hebben = to need'], natuurlijk:['natuurlijk','of course; natural','adv./adj.'] },
+    proposals:[ {id:'p1',kind:'Correction',txt:'twee croissants',m:'m1'}, {id:'p2',kind:'Correction',txt:'Hoeveel kost het?',m:'m2'}, {id:'p3',kind:'Word',txt:'paraplu · umbrella'} ],
+    cards:[ {f:'brood',b:'bread',dir:'Recognition'}, {f:'to cost',b:'kosten',dir:'Production'}, {f:'Hoeveel kost het?',b:'How much is it?',dir:'Recognition'} ],
+    items:[['brood','bread','starter deck','today'],['kosten','to cost','dictionary','today'],['tas','bag','tutor','in 3d'],['Hoeveel kost het?','How much is it?','evaluator','in 1d']],
+  },
+  zh: { name:'中文', flag:'🇨🇳', level:'HSK 3', due:21, streak:30, convos:15, known:880, cjk:true,
+    scenario:'At a café. Partner: the barista. You: ordering a drink.',
+    msgs:[
+      {r:'P', t:'你好 ！ 你 想 喝 什么 ？'},
+      {r:'L', t:'我 要 {{一 个 咖啡|m1}} 。'},
+      {r:'P', t:'好的 。 要 加 牛奶 吗 ？'},
+      {r:'L', t:'{{我 不 喝 了 牛奶|m2}} 。'},
+      {r:'F', m:'m2'},
+      {r:'P', t:'没 关系 ， 再 说 一 次 ？'},
+      {r:'L', t:'我 不 喝 牛奶 。 冰 的 ， 谢谢 ！ (I think 冰 means ice)'},
+    ],
+    mistakes:{ m1:{orig:'一个咖啡', fix:'一杯咖啡', why:'Drinks take the measure word 杯 (cup), not 个.'},
+               m2:{orig:'我不喝了牛奶', fix:'我不喝牛奶', why:'Drop 了: 不 + verb states a habit or preference, and 了 marks completion.'} },
+    dict:{ 你好:['你好','nǐ hǎo','hello'], 想:['想','xiǎng','to want; to think'], 喝:['喝','hē','to drink'], 什么:['什么','shénme','what'], 咖啡:['咖啡','kāfēi','coffee'],
+      牛奶:['牛奶','niúnǎi','milk'], 冰:['冰','bīng','ice'], 加:['加','jiā','to add'], 谢谢:['谢谢','xièxie','thank you'], 要:['要','yào','to want; will'], 个:['个','gè','general measure word'] },
+    proposals:[ {id:'p1',kind:'Correction',txt:'一杯咖啡',m:'m1'}, {id:'p2',kind:'Correction',txt:'我不喝牛奶',m:'m2'}, {id:'p3',kind:'Word',txt:'杯 bēi · cup (measure word)'} ],
+    cards:[ {f:'咖啡',b:'kāfēi · coffee',dir:'Recognition'}, {f:'milk',b:'牛奶 niúnǎi',dir:'Production'}, {f:'我不喝牛奶',b:'I don\'t drink milk',dir:'Recognition'} ],
+    items:[['咖啡','coffee','starter deck','today'],['牛奶','milk','starter deck','today'],['冰','ice','tutor','in 2d'],['一杯咖啡','a cup of coffee','evaluator','in 1d']],
+  },
+};
+const SCREENS = [['home','Today'],['review','Review'],['convo','Conversations'],['cards','Cards'],['progress','Progress'],['settings','Settings']];
+const VARIANTS = {A:'Sidebar + popovers + tutor drawer', B:'Home hub + bottom sheets + tutor bubble', C:'Language tabs + inspector panel'};
+
+// ---------- state (memory only) ----------
+const S = { v:new URLSearchParams(location.search).get('variant')||'A', lang:'nl', screen:'convo', sel:null, tutor:false,
+  tmsgs:[], chips:[], done:{}, flip:false, ci:0, insp:'proposals', pinyin:true, trayOpen:false };
+const D = () => L[S.lang];
+
+// ---------- shared content bits (layouts differ per variant) ----------
+const esc = s => s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+function word(tok){
+  const k = tok.replace(/[.,!?？！。，()]/g,'').toLowerCase(), e = D().dict[k];
+  if(!e) return esc(tok);
+  const inner = D().cjk && S.pinyin ? `<ruby>${tok}<rt>${e[1]}</rt></ruby>` : esc(tok);
+  return `<span class="w ${S.sel&&S.sel.k===k?'sel':''}" data-act="word" data-k="${k}">${inner}</span>`;
+}
+function text(t, misClass){
+  const sep = D().cjk ? '' : ' ';
+  return t.split(/(\{\{.+?\|\w+\}\})/).map(part => {
+    const m = part.match(/\{\{(.+?)\|(\w+)\}\}/);
+    if(m){ const n = Object.keys(D().mistakes).indexOf(m[2])+1;
+      return `<span class="${misClass}" data-act="mis" data-k="${m[2]}">${m[1].split(' ').join(sep)}${misClass==='misB'?`<sup>${n}</sup>`:''}</span>`; }
+    return part.split(' ').filter(Boolean).map(word).join(sep);
+  }).join(sep);
+}
+function transcript(misClass){
+  return `<div class="col" style="gap:10px">${D().msgs.map(m => {
+    if(m.r==='F'){ const x=D().mistakes[m.m]; return `<div class="fb"><b>Coach</b>: you wrote <s>${x.orig}</s>. Try <b>${x.fix}</b>. ${x.why}</div>`; }
+    return `<div class="bubble ${m.r}">${text(m.t, misClass)}${m.r==='L'&&m.t.includes('{{')?'<div class="ne">evaluated · 1 Proposal</div>':''}</div>`;
+  }).join('')}
+  <div class="row" style="margin-top:8px"><input class="grow" placeholder="Reply in ${D().name}… (English asides are fine)"><button class="pri">Send</button></div></div>`;
+}
+function proposalList(){
+  const ps = D().proposals;
+  return ps.map(p => { const st = S.done[S.lang+p.id];
+    return `<div class="row" style="padding:6px 0;border-bottom:1px solid #eee;${st?'opacity:.45':''}"><div class="grow"><div class="muted" style="font-size:11px">${p.kind}</div>${p.txt}</div>
+    ${st?`<span class="muted">${st}</span>`:`<button data-act="prop" data-k="${p.id}" data-s="added">Accept</button><button class="ghost" data-act="prop" data-k="${p.id}" data-s="dismissed">✕</button>`}</div>`; }).join('');
+}
+function lookupBody(k){
+  const e = D().dict[k]; const inDeck = D().items.some(i=>i[0]===e[0]);
+  return `<h2>${e[0]} ${D().cjk?`<span class="muted">${e[1]}</span>`:''}</h2><div>${D().cjk?e[2]:e[1]}</div><div class="muted" style="font-size:12px">${D().cjk?'CC-CEDICT':e[2]+' · Wiktionary'}</div>
+  <div class="row" style="margin-top:10px">${inDeck?'<span class="muted">In your deck</span>':`<button class="pri" data-act="add" data-k="${e[0]}">+ Add to deck</button>`}<button data-act="asktutor" data-k="${e[0]}">Ask Tutor</button></div>`;
+}
+function mistakeBody(k){
+  const x = D().mistakes[k], p = D().proposals.find(p=>p.m===k), st = S.done[S.lang+p.id];
+  return `<h3>Mistake</h3><div><s class="muted">${x.orig}</s> → <b>${x.fix}</b></div><div style="font-size:13px">Look up: ${D().msgs.map(m=>m.t||'').join(' ').match(new RegExp('\\{\\{(.+?)\\|'+k))[1].split(' ').map(word).join(' ')}</div><div style="font-size:13px;margin:6px 0">${x.why}</div>
+  ${st?`<span class="muted">Correction ${st}</span>`:`<div class="row"><button class="pri" data-act="prop" data-k="${p.id}" data-s="added">Add Correction</button><button data-act="prop" data-k="${p.id}" data-s="dismissed">Dismiss</button></div>`}`;
+}
+function selBody(){ return !S.sel ? '' : S.sel.t==='word' ? lookupBody(S.sel.k) : mistakeBody(S.sel.k); }
+function tutorBody(){
+  const ctx = S.screen==='convo' ? 'Conversation: '+D().scenario.split('.')[0] : S.screen==='review' ? 'Card: '+D().cards[S.ci].f : SCREENS.find(s=>s[0]===S.screen)[1];
+  return `<div class="muted" style="font-size:12px">Sees: ${ctx}${S.sel?` · selection “${S.sel.k}”`:''} · not saved</div>
+  <div class="col" style="margin:8px 0;gap:6px;max-height:260px;overflow:auto">${S.tmsgs.map(m=>`<div class="bubble ${m.r==='me'?'L':''}" style="font-size:13px;max-width:95%">${m.t}</div>`).join('')||'<div class="muted">Ask anything about '+D().name+' in English.</div>'}</div>
+  ${S.chips.map(c=>`<span class="chip">+ ${c} added <a href="#" data-act="undo" data-k="${c}">Undo</a></span>`).join(' ')}
+  <form class="row" data-act="tsend" style="margin-top:8px"><input class="grow" name="q" placeholder="Why is it ${D().cjk?'杯 not 个':'kost het'}?"><button class="pri">Ask</button></form>`;
+}
+function reviewBody(){
+  const c = D().cards[S.ci];
+  return `<div class="card col" style="align-items:center;padding:40px;min-height:260px;justify-content:center">
+   <div class="muted" style="font-size:12px">${c.dir} · ${S.ci+1}/${D().due} due</div>
+   <div style="font-size:34px">${c.dir==='Recognition'?text(c.f,'mis'):c.f}</div>
+   ${S.flip?`<div style="font-size:20px">${c.b}</div><div class="row">${['Again','Hard','Good','Easy'].map(r=>`<button data-act="rate">${r}</button>`).join('')}</div>`
+           :`<button class="pri" data-act="flip">Show answer (space)</button>`}</div>`;
+}
+const cardsBody = () => `<div class="row" style="margin-bottom:8px"><input class="grow" placeholder="Search cards or dictionary…"><button>+ New Item</button></div>
+  <table><tr><th>Item</th><th>English</th><th>Origin</th><th>Next due</th></tr>${D().items.map(i=>`<tr>${i.map(x=>`<td>${x}</td>`).join('')}</tr>`).join('')}</table>`;
+const progressBody = () => `<div class="row" style="gap:12px;flex-wrap:wrap">${[['Streak',D().streak+' days'],['Conversations',D().convos],['Words known',D().known],['Level',D().level]].map(([a,b])=>`<div class="card grow"><div class="muted">${a}</div><div style="font-size:26px">${b}</div></div>`).join('')}</div><p class="muted">Charts and the “words known” definition are still fog on the map.</p>`;
+const settingsBody = () => `<div class="col" style="max-width:420px"><h3>${D().name}</h3><label>Level <select><option>${D().level}</option></select></label>${D().cjk?`<label><input type="checkbox" data-act="pinyin" ${S.pinyin?'checked':''}> Show pinyin</label>`:''}<label>Daily new cards <input value="10" size="4"></label><h3>All languages</h3><label>Provider <select><option>Anthropic</option><option>OpenAI</option><option>Ollama</option></select></label><label>Theme <select><option>System</option><option>Light</option><option>Dark</option></select></label></div>`;
+const homeBody = () => `<div class="col"><div class="card"><h2>${D().due} cards due</h2><button class="pri" data-act="go" data-k="review">Start review</button></div>
+  <div class="card"><h2>Continue conversation</h2><div class="muted">${D().scenario}</div><button data-act="go" data-k="convo">Resume</button> <button>New conversation</button></div></div>`;
+function screenBody(){ return {home:homeBody, review:reviewBody, cards:cardsBody, progress:progressBody, settings:settingsBody}[S.screen](); }
+
+// ---------- Variant A: persistent sidebar, anchored popovers, tutor slide-over drawer ----------
+function VariantA(){
+  const side = `<nav style="width:200px;background:#fff;border-right:1px solid #e5e5ea;padding:14px;display:flex;flex-direction:column;gap:4px">
+    <select data-act="lang" style="margin-bottom:12px">${Object.entries(L).map(([k,l])=>`<option value="${k}" ${k===S.lang?'selected':''}>${l.flag} ${l.name}</option>`).join('')}</select>
+    ${SCREENS.map(([k,n])=>`<button class="ghost" style="text-align:left;${S.screen===k?'background:#e8f0fe;font-weight:600':''}" data-act="go" data-k="${k}">${n}${k==='review'?` <span class="muted">${D().due}</span>`:''}</button>`).join('')}
+    <div class="grow"></div><button data-act="tutor">💬 Ask Tutor ⌘J</button></nav>`;
+  const main = S.screen==='convo'
+    ? `<div class="row" style="align-items:flex-start;gap:16px"><div class="grow" style="max-width:680px"><div class="muted" style="margin-bottom:10px">${D().scenario}</div>${transcript('mis')}</div>
+       <aside class="card" style="width:260px;position:sticky;top:0"><h3>Proposals</h3>${proposalList()}</aside></div>` : screenBody();
+  const pop = S.sel ? `<div class="pop" style="left:${S.sel.x}px;top:${S.sel.y}px">${selBody()}</div>` : '';
+  const drawer = S.tutor ? `<aside style="position:fixed;right:0;top:0;bottom:0;width:340px;background:#fff;border-left:1px solid #d1d1d6;box-shadow:-8px 0 24px #0001;padding:16px;z-index:30">
+      <div class="row"><h2 class="grow">Tutor</h2><button class="ghost" data-act="tutor">✕</button></div>${tutorBody()}</aside>` : '';
+  return `<div style="display:flex;height:100vh">${side}<main style="flex:1;overflow:auto;padding:24px;position:relative">${main}</main></div>${pop}${drawer}`;
+}
+
+// ---------- Variant B: home hub, full-screen destinations, bottom sheets, floating tutor bubble ----------
+function VariantB(){
+  const top = `<header class="row" style="padding:10px 20px;background:#fff;border-bottom:1px solid #e5e5ea">
+    ${S.screen==='home'?'<b>Today</b>':`<button class="ghost" data-act="go" data-k="home">← Home</button><b>${SCREENS.find(s=>s[0]===S.screen)[1]}</b>`}<div class="grow"></div>
+    ${Object.entries(L).map(([k,l])=>`<button data-act="lang" data-k="${k}" style="${k===S.lang?'background:#111;color:#fff':''}">${l.flag} ${l.name}</button>`).join('')}
+    <button class="ghost" data-act="go" data-k="settings">⚙︎</button></header>`;
+  const hub = `<div style="max-width:760px;margin:30px auto;display:grid;grid-template-columns:1fr 1fr;gap:14px">
+    <div class="card" style="grid-column:span 2;cursor:pointer" data-act="go" data-k="review"><div class="muted">Review</div><div style="font-size:40px">${D().due} due</div></div>
+    <div class="card" style="cursor:pointer" data-act="go" data-k="convo"><div class="muted">Conversation</div><h2>Resume</h2><div class="muted">${D().scenario}</div></div>
+    <div class="card"><div class="muted">New conversation</div><input placeholder="Topic, e.g. at the doctor" style="width:100%;margin:6px 0"><div class="muted" style="font-size:12px">or: Train station · Birthday · Job interview</div></div>
+    <div class="card" style="cursor:pointer" data-act="go" data-k="cards"><div class="muted">Cards</div><h2>${D().items.length} Items</h2></div>
+    <div class="card" style="cursor:pointer" data-act="go" data-k="progress"><div class="muted">Progress</div><h2>🔥 ${D().streak} days</h2></div></div>`;
+  const pend = D().proposals.filter(p=>!S.done[S.lang+p.id]).length;
+  const body = S.screen==='home' ? hub : S.screen==='convo'
+    ? `<div style="max-width:680px;margin:20px auto;padding-bottom:120px"><div class="muted" style="margin-bottom:10px">${D().scenario}</div>${transcript('misB')}</div>
+       <div style="position:fixed;bottom:60px;left:50%;transform:translateX(-50%);width:640px" class="card"><div class="row" style="cursor:pointer" data-act="tray"><b class="grow">${pend} Proposals</b>${S.trayOpen?'▾':'▴'}</div>${S.trayOpen?proposalList():''}</div>`
+    : `<div style="max-width:760px;margin:24px auto">${screenBody()}</div>`;
+  const sheet = S.sel ? `<div style="position:fixed;inset:0;background:#0003;z-index:20" data-act="close"></div><div class="card" style="position:fixed;left:50%;transform:translateX(-50%);bottom:0;width:560px;border-radius:14px 14px 0 0;z-index:21;padding:20px 24px 60px">${selBody()}</div>` : '';
+  const bubble = S.tutor ? `<div class="card" style="position:fixed;right:20px;bottom:80px;width:340px;z-index:30;box-shadow:0 8px 24px #0002"><div class="row"><b class="grow">Tutor</b><button class="ghost" data-act="tutor">–</button></div>${tutorBody()}</div>`
+    : `<button data-act="tutor" style="position:fixed;right:20px;bottom:70px;width:52px;height:52px;border-radius:50%;font-size:22px;box-shadow:0 4px 12px #0003;z-index:30">💬</button>`;
+  return top + body + sheet + bubble;
+}
+
+// ---------- Variant C: language as top-level tabs, horizontal nav, everything detail goes in a right inspector (no popups) ----------
+function VariantC(){
+  const tabs = `<div class="row" style="background:#e5e5ea;padding:6px 10px 0;gap:2px">${Object.entries(L).map(([k,l])=>`<div data-act="lang" data-k="${k}" style="cursor:pointer;padding:6px 18px;border-radius:8px 8px 0 0;${k===S.lang?'background:#fff;font-weight:600':''}">${l.flag} ${l.name} <span class="muted">${l.due}</span></div>`).join('')}<div class="grow"></div><span class="muted" style="padding:6px">⚙︎ App settings</span></div>`;
+  const nav = `<div class="row" style="background:#fff;padding:0 16px;border-bottom:1px solid #e5e5ea">${SCREENS.filter(s=>s[0]!=='home').map(([k,n])=>`<div data-act="go" data-k="${k}" style="cursor:pointer;padding:10px 12px;${S.screen===k?'border-bottom:2px solid #0a63d8;font-weight:600':''}">${n}</div>`).join('')}</div>`;
+  const it = S.sel ? 'sel' : S.insp;
+  const inspTabs = [['proposals','Proposals'],['sel', S.sel?(S.sel.t==='word'?'Dictionary':'Mistake'):'Dictionary'],['tutor','Tutor']];
+  const insp = `<aside style="width:320px;background:#fff;border-left:1px solid #e5e5ea;display:flex;flex-direction:column">
+    <div class="row" style="border-bottom:1px solid #eee;gap:0">${inspTabs.map(([k,n])=>`<div data-act="insp" data-k="${k}" style="flex:1;text-align:center;cursor:pointer;padding:8px;${it===k?'border-bottom:2px solid #0a63d8;font-weight:600':''}">${n}</div>`).join('')}</div>
+    <div style="padding:14px;overflow:auto">${it==='proposals'?proposalList():it==='tutor'?tutorBody():(S.sel?selBody():'<div class="muted">Click any word to look it up here.</div>')}</div></aside>`;
+  const s = S.screen==='home' ? 'convo' : S.screen; if(S.screen==='home') S.screen='convo';
+  const main = s==='convo' ? `<div style="max-width:680px"><div class="muted" style="margin-bottom:10px">${D().scenario}</div>${transcript('mis')}</div>` : screenBody();
+  return `<div style="display:flex;flex-direction:column;height:100vh">${tabs}${nav}<div style="flex:1;display:flex;min-height:0"><main style="flex:1;overflow:auto;padding:24px">${main}</main>${insp}</div></div>`;
+}
+
+// ---------- render + events ----------
+function render(){
+  document.getElementById('app').innerHTML = ({A:VariantA,B:VariantB,C:VariantC}[S.v]||VariantA)();
+  const ks = Object.keys(VARIANTS);
+  document.getElementById('sw').innerHTML = `<button data-sw="-1">‹</button><span>${S.v} (${VARIANTS[S.v]})</span><button data-sw="1">›</button>`;
+}
+function cycle(d){ const ks=Object.keys(VARIANTS); S.v = ks[(ks.indexOf(S.v)+d+ks.length)%ks.length]; S.sel=null;
+  const u=new URL(location); u.searchParams.set('variant',S.v); history.replaceState(null,'',u); render(); }
+document.addEventListener('click', e => {
+  const sw = e.target.closest('[data-sw]'); if(sw) return cycle(+sw.dataset.sw);
+  const el = e.target.closest('[data-act]');
+  if(!el){ if(S.v==='A' && S.sel && !e.target.closest('.pop')){ S.sel=null; render(); } return; }
+  const {act,k,s} = el.dataset;
+  if(act==='lang' && el.tagName==='SELECT') return;
+  if(act==='word'||act==='mis'){ e.stopPropagation(); const r=el.getBoundingClientRect();
+    S.sel={t:act==='word'?'word':'mistake', k, x:Math.min(r.left, innerWidth-300), y:r.bottom+window.scrollY+6};
+    return render(); }
+  if(act==='go'){ S.screen=k; S.sel=null; S.flip=false; }
+  if(act==='lang'){ S.lang=k; S.sel=null; S.ci=0; S.flip=false; }
+  if(act==='tutor') S.tutor=!S.tutor;
+  if(act==='tray') S.trayOpen=!S.trayOpen;
+  if(act==='close') S.sel=null;
+  if(act==='insp'){ S.insp=k; if(k!=='sel') S.sel=null; }
+  if(act==='prop') S.done[S.lang+k]=s;
+  if(act==='add'){ D().items.push([k,'(from dictionary)','dictionary','today']); }
+  if(act==='asktutor'){ S.tutor=true; S.insp='tutor'; S.tmsgs.push({r:'me',t:`Explain ${k}`},{r:'t',t:`(canned) Here's how ${k} is used…`}); S.sel=null; }
+  if(act==='undo'){ e.preventDefault(); S.chips=S.chips.filter(c=>c!==k); }
+  if(act==='flip') S.flip=true;
+  if(act==='rate'){ S.ci=(S.ci+1)%D().cards.length; S.flip=false; }
+  render();
+});
+document.addEventListener('change', e => { const a=e.target.dataset.act;
+  if(a==='lang'){ S.lang=e.target.value; S.sel=null; render(); } if(a==='pinyin'){ S.pinyin=e.target.checked; render(); } });
+document.addEventListener('submit', e => { e.preventDefault(); const q=e.target.q.value||'(empty)';
+  const add = S.lang==='zh'?'杯':'kosten';
+  S.tmsgs.push({r:'me',t:esc(q)},{r:'t',t:`(canned) Good question. I added <b>${add}</b> to your deck and a note on it.`}); S.chips.push(add); render(); });
+document.addEventListener('keydown', e => {
+  if(e.target.closest('input,textarea,select,[contenteditable]')) return;
+  if(e.key==='ArrowLeft') cycle(-1); if(e.key==='ArrowRight') cycle(1);
+  if(e.key==='Escape'){ S.sel=null; render(); }
+  if(e.key===' ' && S.screen==='review'){ e.preventDefault(); S.flip=true; render(); }
+  if(e.key==='j' && e.metaKey){ e.preventDefault(); S.tutor=!S.tutor; S.insp='tutor'; render(); }
+});
+render();
+</script></body></html>
