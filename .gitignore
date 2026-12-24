@@ -1,0 +1,14 @@
+# OS
+.DS_Store
+
+# Node
+node_modules/
+dist/
+
+# Env
+.env
+.env.*
+
+# Claude Code local state
+.claude/worktrees/
+.claude/settings.local.json
