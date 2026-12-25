@@ -244,7 +244,8 @@ def chat(model, messages, tools=None):
             with urllib.request.urlopen(req, timeout=120) as r:
                 return json.load(r)["choices"][0]["message"]
         except urllib.error.HTTPError as e:
-            err = e
+            err = f"{e} {e.read().decode(errors='replace')[:300]}"
+            if "per-day" in err: break  # daily free cap: waiting won't help
             if e.code != 429:
                 tries += 1
                 if tries == 2: break
