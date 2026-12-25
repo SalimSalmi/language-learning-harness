@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
+# /// script
+# dependencies = ["anthropic"]
+# ///
 """PROTOTYPE, throwaway. Answers wayfinder ticket "Evaluator behaviour" (#11).
 
 Runs the Partner -> Coach -> Evaluator design from "Agent design" (#10) against fixed
 Chinese and Dutch transcripts on several OpenRouter models, then writes a markdown report.
 
-    export OPENROUTER_API_KEY=...
-    python3 prototypes/evaluator-behaviour/run.py                 # default model ladder
-    python3 prototypes/evaluator-behaviour/run.py anthropic/claude-haiku-5.5 qwen/qwen3.8-27b
+    export ANTHROPIC_API_KEY=...                                    # claude-* models, via the anthropic SDK
+    uv run prototypes/evaluator-behaviour/run.py                    # default: Haiku, Sonnet, Opus 5.5
+    OPENROUTER_API_KEY=... uv run prototypes/evaluator-behaviour/run.py z-ai/glm-5.3:free   # anything else
 
 Each turn is judged independently: the Partner sees the scripted history up to the Learner's
 message (its own reply is not fed forward), so every model answers the exact same turns.
@@ -23,14 +26,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-MODELS = sys.argv[1:] or [  # free OpenRouter models with tool support
-    "z-ai/glm-5.3:free",
-    "nvidia/nemotron-3.5-super-vl:free",
-    "google/gemma-4-31b-it:free",  # roughly local-model sized
-    "google/gemma-4-26b-a4b-it:free",  # MoE, laptop-local sized
-    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",  # small local-class floor
-]
-KEY = os.environ.get("OPENROUTER_API_KEY") or sys.exit("export OPENROUTER_API_KEY first")
+MODELS = sys.argv[1:] or ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+KEY = os.environ.get("OPENROUTER_API_KEY")
 
 # --- fixtures --------------------------------------------------------------------------
 # expect: coach True/False/None(either); words = lemmas that should be proposed (any one of a
@@ -234,6 +231,10 @@ def run_tool(lang, state, name, a):
 
 
 def chat(model, messages, tools=None):
+    """OpenAI-shaped in and out; claude-* goes through the anthropic SDK, the rest through OpenRouter."""
+    if model.startswith("claude-"):
+        return chat_claude(model, messages, tools)
+    if not KEY: raise RuntimeError("export OPENROUTER_API_KEY for non-claude models")
     body = {"model": model, "messages": messages, "max_tokens": 1500}
     if tools: body["tools"] = tools
     req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", json.dumps(body).encode(),
@@ -257,12 +258,41 @@ def chat(model, messages, tools=None):
     raise RuntimeError(f"{model}: {err}")
 
 
+_claude = None
+
+
+def chat_claude(model, messages, tools):
+    global _claude
+    import anthropic
+    _claude = _claude or anthropic.Anthropic(max_retries=4)  # SDK backs off on 429/5xx itself
+    out = []
+    for m in messages[1:]:
+        if m["role"] == "tool":
+            block = {"type": "tool_result", "tool_use_id": m["tool_call_id"], "content": m["content"]}
+            if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
+                out[-1]["content"].append(block)  # all results of one turn go in one user message
+            else:
+                out.append({"role": "user", "content": [block]})
+        elif m["role"] == "assistant":
+            out.append({"role": "assistant", "content": m.get("_raw") or m["content"]})  # _raw keeps thinking blocks
+        else:
+            out.append({"role": "user", "content": m["content"]})
+    if out[0]["role"] == "assistant":  # Partner speaks first in the role-play
+        out.insert(0, {"role": "user", "content": "(The role-play begins.)"})
+    kw = {"tools": [{"name": t["function"]["name"], "description": t["function"]["description"],
+                     "input_schema": t["function"]["parameters"]} for t in tools]} if tools else {}
+    r = _claude.messages.create(model=model, max_tokens=16000, system=messages[0]["content"], messages=out, **kw)
+    return {"content": "".join(b.text for b in r.content if b.type == "text"), "_raw": r.content,
+            "tool_calls": [{"id": b.id, "type": "function", "function": {"name": b.name, "arguments": json.dumps(b.input)}}
+                           for b in r.content if b.type == "tool_use"]}
+
+
 def agent(model, lang, state, system, user, tools, log, max_rounds=8):
     msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     for _ in range(max_rounds):
         m = chat(model, msgs, tools)
         calls = m.get("tool_calls") or []
-        msgs.append({"role": "assistant", "content": m.get("content") or "", **({"tool_calls": calls} if calls else {})})
+        msgs.append({"role": "assistant", "content": m.get("content") or "", "_raw": m.get("_raw"), **({"tool_calls": calls} if calls else {})})
         if not calls:
             return m.get("content") or "", msgs
         for c in calls:
@@ -309,8 +339,9 @@ def run_turn(model, code, i):
                 feedback = {"PARSE_FAIL": raw}
             out["coach_reason"] = c["function"]["arguments"]
             out["coach_tools"] = coach_log
-            pmsgs += [{"role": "assistant", "content": m.get("content") or "", "tool_calls": [c]},
-                      {"role": "tool", "tool_call_id": c["id"], "content": json.dumps(feedback, ensure_ascii=False)}]
+            pmsgs += [{"role": "assistant", "content": m.get("content") or "", "_raw": m.get("_raw"), "tool_calls": m["tool_calls"]}]
+            pmsgs += [{"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(feedback, ensure_ascii=False)}
+                      for tc in m["tool_calls"]]  # every call needs a result
             m = chat(model, pmsgs, PARTNER_TOOLS)
         out["feedback"] = feedback
         out["partner_reply"] = m.get("content") or ""
