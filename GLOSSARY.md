@@ -68,7 +68,7 @@ _Avoid_: Training agent, bot, AI
 The agent that reads along with a Conversation, judges the Learner's turns and makes Proposals.
 
 **Coach**:
-The agent the Partner calls when a Learner message is clearly wrong or the Learner asks for help. It writes the Feedback.
+The agent the Partner calls when a Learner message is badly scrambled or has several errors (even if its meaning can be guessed), or the Learner asks for help. A single small mistake doesn't call it. It writes the Feedback.
 _Avoid_: Feedback agent, corrector
 
 **Feedback**:
