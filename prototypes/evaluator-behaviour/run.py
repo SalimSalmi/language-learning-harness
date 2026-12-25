@@ -18,17 +18,17 @@ import json
 import os
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
-MODELS = sys.argv[1:] or [
-    "anthropic/claude-sonnet-5.5",
-    "anthropic/claude-haiku-5.5",
-    "google/gemini-3.5-flash-lite",
-    "deepseek/deepseek-v4.1-flash",
-    "qwen/qwen3.8-27b",  # roughly local-model sized
-    "mistralai/mistral-small-3.2-24b-instruct",  # roughly local-model sized
-    "meta-llama/llama-3.1-8b-instruct",  # the floor
+MODELS = sys.argv[1:] or [  # free OpenRouter models with tool support
+    "z-ai/glm-5.3:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "google/gemma-4-31b-it:free",  # roughly local-model sized
+    "google/gemma-4-26b-a4b-it:free",  # MoE, laptop-local sized
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",  # small local-class floor
 ]
 KEY = os.environ.get("OPENROUTER_API_KEY") or sys.exit("export OPENROUTER_API_KEY first")
 
@@ -238,12 +238,21 @@ def chat(model, messages, tools=None):
     if tools: body["tools"] = tools
     req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", json.dumps(body).encode(),
                                  {"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"})
-    for attempt in range(2):  # design: retry once
+    tries = 0
+    for wait in [5, 10, 20, 40, 60, 60, 60]:  # free-tier 429s: back off; other errors: design's retry-once
         try:
-            with urllib.request.urlopen(req, timeout=90) as r:
+            with urllib.request.urlopen(req, timeout=120) as r:
                 return json.load(r)["choices"][0]["message"]
+        except urllib.error.HTTPError as e:
+            err = e
+            if e.code != 429:
+                tries += 1
+                if tries == 2: break
+            time.sleep(wait)
         except Exception as e:
             err = e
+            tries += 1
+            if tries == 2: break
     raise RuntimeError(f"{model}: {err}")
 
 
@@ -366,7 +375,7 @@ def report(results):
 
 if __name__ == "__main__":
     jobs = [(m, c, i) for m in MODELS for c in LANGS for i in range(len(LANGS[c]["turns"]))]
-    with cf.ThreadPoolExecutor(16) as ex:
+    with cf.ThreadPoolExecutor(int(os.environ.get("WORKERS", 3))) as ex:
         results = list(ex.map(lambda j: run_turn(*j), jobs))
     out = Path(__file__).parent / "results" / f"{datetime.datetime.now():%Y%m%d-%H%M}.md"
     out.parent.mkdir(exist_ok=True)
