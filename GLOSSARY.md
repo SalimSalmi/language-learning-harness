@@ -87,3 +87,13 @@ The agent the Learner asks questions about the language. It can add Items and Le
 **Level**:
 How advanced the Learner is in one Target language, set by the Learner on that language's native scale: an HSK 3.0 band (1–9) for Chinese, a CEFR level (A1–C2) for Dutch. Agents pitch their language to it.
 _Avoid_: Difficulty, proficiency, grade
+
+## Settings
+
+**Provider**:
+A service that runs the language models the agents use: OpenAI, Anthropic, Google, OpenRouter, or a local server (Ollama, LM Studio). Set up with a key, or a URL for local servers.
+_Avoid_: Backend, vendor
+
+**Default model**:
+The Provider and model every agent uses unless the Learner overrides it for that agent.
+_Avoid_: Global model
