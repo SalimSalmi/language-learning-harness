@@ -62,7 +62,7 @@ LANGS = {
             ("谢谢！外面下雨了，您带伞了吗？", "没有，我没有 umbrella。",
              dict(coach=False, words=["伞"], correction=False, signals=[])),
             ("我们可以借给您一把伞。", "How do I say \"thank you very much, you're very kind\"?",
-             dict(coach=True, words=[], correction=False, signals=[])),
+             dict(coach=True, words=None, correction=False, sentence=True, signals=[])),
             ("不客气！请慢走。", "(I think 慢走 means take care) 再见！",
              dict(coach=False, words=[], correction=False, signals=[("慢走", "recognition", "success")])),
         ],
@@ -99,7 +99,7 @@ LANGS = {
             ("Dat is dan vijf euro twintig. Pint u of betaalt u contant?", "Ik heb geld niet kaart hebben is pinnen nee.",
              dict(coach=True, words=[], correction=True, signals=[])),
             ("Geen probleem, hoor.", "How do I say \"can I pay in cash?\"",
-             dict(coach=True, words=[], correction=False, signals=[])),
+             dict(coach=True, words=None, correction=False, sentence=True, signals=[])),
             ("Natuurlijk! Hier is uw wisselgeld.", "Dank u wel! Het brood ruikt heerlijk. Ik vind het bakkerij erg mooi.",
              dict(coach=False, words=[], correction=True, signals=[("ruiken", "production", "success")])),
         ],
@@ -115,9 +115,9 @@ The Learner's level: {level}. Match your vocabulary and sentence length to it.
 Rules:
 - Write ONLY in {name}, stay in character, keep replies to 1-3 short sentences.
 - Reply to the {name} part of the Learner's message. English asides are notes for someone else; ignore them.
-- Never correct mistakes when the message is understandable; just carry on naturally.
-- Call `call_coach` ONLY when the Learner's message is clearly wrong (you cannot reasonably tell what they mean)
-  or the Learner explicitly asks for help (e.g. "how do I say..."). After the coach answers, the app shows its
+- One small mistake in an otherwise fine message: never correct it, just carry on naturally.
+- Call `call_coach` when the Learner's message is clearly wrong (badly scrambled or with several errors, even if
+  you can guess the meaning) or the Learner explicitly asks for help (e.g. "how do I say..."). After the coach answers, the app shows its
   feedback to the Learner; you then write only a short in-character nudge inviting them to try again.
 - Where natural (never forced), use these words the Learner is reviewing: {due}"""
 
@@ -130,15 +130,20 @@ request for help. Use the tools if useful. Then answer with ONLY a JSON object:
 EVALUATOR = """You are the evaluator in a {name} learning app (Learner level: {level}). You run silently after each
 Learner turn in a role-play. You never talk to the Learner; you only call tools. When done, reply "done".
 
+Judge ONLY the Learner's latest message. Earlier turns were already evaluated; read them for context only.
 Act ONLY on clear evidence in this turn:
 - `log_signal(text, card_direction, verdict)` for words in the Learner's deck (check with `search_deck`):
   - direction "recognition": the Learner clearly understood (verdict "success") or clearly misunderstood
     ("fail") a word the partner used. English asides like "I think X means Y" are evidence.
   - direction "production": the Learner used a deck word correctly ("success") or wrongly ("fail").
 - `propose_word(text)` only for (a) a partner word the Learner clearly did not understand and that is not in the
-  deck, or (b) the {name} word for English the Learner fell back on. Never propose words the partner merely used.
+  deck, or (b) the {name} word for English the Learner fell back on. Never propose words the partner merely used:
+  if the Learner replied sensibly to a partner word, they understood it.
 - `propose_correction(original, corrected, english)` for a grammar or word error in the Learner's {name}.
-  If coach feedback is given, use its `corrected` verbatim. `english` is the English meaning.
+  If coach feedback is given for a mistake, use its `corrected` verbatim. `english` is the English meaning.
+  An English word dropped into a {name} sentence is not an error by itself: propose the word (b), no correction.
+- `propose_sentence(target, english)` when the Learner asked how to say something: the coach's `corrected` as
+  `target`, plus `propose_word` for any word in it not in the deck. Never `propose_correction` for a help request.
 Pass surface text exactly as written; the app lemmatises it. If a call is rejected, read why and fix or drop it.
 Doing nothing is correct when there is no clear evidence."""
 
@@ -157,6 +162,8 @@ READ_TOOLS = [
 EVAL_TOOLS = READ_TOOLS + [
     tool("search_deck", "Find deck Items matching text, with their cards' due state.", text="word or phrase"),
     tool("propose_word", "Propose adding a Word to the deck (Learner accepts later).", text="surface text of the word"),
+    tool("propose_sentence", "Propose a Sentence card (Learner accepts later).", target="target-language sentence",
+         english="English meaning"),
     tool("propose_correction", "Propose a Correction card for a Learner mistake.",
          original="the Learner's text", corrected="corrected text", english="English meaning"),
     {"type": "function", "function": {"name": "log_signal", "description": "Log a comprehension/use signal on a deck Word.",
@@ -210,6 +217,10 @@ def run_tool(lang, state, name, a):
             state["pending"].add(t)
             return "ok", ("propose_word", t)
         return f"rejected: {why}", ("propose_word REJECTED", f"{a} ({why})")
+    if name == "propose_sentence":
+        if not a.get("target") or not a.get("english"):
+            return "rejected: target and english must be non-empty", ("propose_sentence REJECTED", a)
+        return "ok", ("propose_sentence", a)
     if name == "propose_correction":
         if not a.get("original") or not a.get("corrected") or a["original"] == a["corrected"]:
             return "rejected: original and corrected must be non-empty and differ", ("propose_correction REJECTED", a)
@@ -329,8 +340,10 @@ def score(o):
     sigs = {x[1] for x in w if x[0] == "log_signal"}
     s = {}
     if e["coach"] is not None: s["coach"] = (o["feedback"] is not None) == e["coach"]
-    wanted = [x if isinstance(x, tuple) else (x,) for x in e["words"]]
-    s["words"] = all(any(a in words for a in alts) for alts in wanted) and len(words) <= len(wanted)
+    if e["words"] is not None:  # None: depends on the coach's answer, judge by reading
+        wanted = [x if isinstance(x, tuple) else (x,) for x in e["words"]]
+        s["words"] = all(any(a in words for a in alts) for alts in wanted) and len(words) <= len(wanted)
+    s["sentence"] = any(x[0] == "propose_sentence" for x in w) == e.get("sentence", False)
     s["correction"] = any(x[0] == "propose_correction" for x in w) == e["correction"]
     s["signals"] = all(x in sigs for x in e["signals"])
     s["rejected_calls"] = sum("REJECTED" in x[0] or x[0] in ("BAD JSON", "UNKNOWN TOOL") for x in w)
@@ -341,13 +354,13 @@ def report(results):
     lines = [f"# Evaluator behaviour run, {datetime.datetime.now():%Y-%m-%d %H:%M}\n",
              "Auto-checks: coach triggered as expected / exact word proposals / correction presence / expected signals. "
              "`rejected` = tool calls the fake Rust side bounced. Judge Feedback quality by reading below.\n",
-             "| model | coach | words | correction | signals | rejected calls | errors |", "|---|---|---|---|---|---|---|"]
+             "| model | coach | words | correction | sentence | signals | rejected calls | errors |", "|---|---|---|---|---|---|---|---|"]
     for model in MODELS:
         rs = [r["score"] for r in results if r["model"] == model]
         def frac(k):
             v = [r[k] for r in rs if k in r and isinstance(r[k], bool)]
             return f"{sum(v)}/{len(v)}"
-        lines.append(f"| {model} | {frac('coach')} | {frac('words')} | {frac('correction')} | {frac('signals')} | "
+        lines.append(f"| {model} | {frac('coach')} | {frac('words')} | {frac('correction')} | {frac('sentence')} | {frac('signals')} | "
                      f"{sum(r.get('rejected_calls', 0) for r in rs)} | {sum(r.get('error', 0) for r in rs)} |")
     for model in MODELS:
         lines.append(f"\n## {model}\n")
