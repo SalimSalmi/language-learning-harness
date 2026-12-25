@@ -23,13 +23,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-MODELS = sys.argv[1:] or [  # free OpenRouter models with tool support
-    "z-ai/glm-5.3:free",
-    "nvidia/nemotron-3.5-super-vl:free",
-    "google/gemma-4-31b-it:free",  # roughly local-model sized
-    "google/gemma-4-26b-a4b-it:free",  # MoE, laptop-local sized
-    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",  # small local-class floor
-]
+MODELS = sys.argv[1:] or ["deepseek/deepseek-v4.1-flash-1214:batch"]
 KEY = os.environ.get("OPENROUTER_API_KEY") or sys.exit("export OPENROUTER_API_KEY first")
 
 # --- fixtures --------------------------------------------------------------------------
