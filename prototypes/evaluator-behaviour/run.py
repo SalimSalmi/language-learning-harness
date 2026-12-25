@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-MODELS = sys.argv[1:] or ["deepseek/deepseek-v4.1-flash-1214:batch"]
+MODELS = sys.argv[1:] or ["deepseek/deepseek-v4.1-flash-1214"]
 KEY = os.environ.get("OPENROUTER_API_KEY") or sys.exit("export OPENROUTER_API_KEY first")
 
 # --- fixtures --------------------------------------------------------------------------
