@@ -59,7 +59,7 @@ export function SettingsScreen() {
               </Button>
             ))}
           </div>
-          <p className="text-xs text-muted-foreground">Cards, reviews, streak, stats and Conversations are kept per language.</p>
+          <p className="text-xs text-muted-foreground">Cards, reviews, Streak, stats and Conversations are kept per language.</p>
         </Group>
 
         <Group title={info.name}>

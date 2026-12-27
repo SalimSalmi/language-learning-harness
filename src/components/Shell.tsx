@@ -11,11 +11,10 @@ const NAV: { to: string; label: string; icon: LucideIcon }[] = [
   { to: "/progress", label: "Progress", icon: ChartLine },
 ];
 
-function RailLink({ to, label, icon: Icon, end }: { to: string; label: string; icon: LucideIcon; end?: boolean }) {
+function RailLink({ to, label, icon: Icon }: { to: string; label: string; icon: LucideIcon }) {
   return (
     <NavLink
       to={to}
-      end={end}
       className="group flex items-center gap-2.5 rounded-sm px-2.5 py-2 text-[13px] text-muted-foreground transition-colors hover:bg-ink-1 aria-[current=page]:font-semibold aria-[current=page]:text-brand"
     >
       <Icon size={16} strokeWidth={2} className="text-icon group-aria-[current=page]:text-brand" />
