@@ -1,0 +1,132 @@
+@import "tailwindcss";
+
+/* `dark:` follows the resolved theme on <html data-theme>, set by src/lib/theme.ts. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/*
+ * Stageshow tokens, from the prototype/ux-navigation demo (prototypes/ux-navigation/demo/src/app/app.css).
+ * Renamed only where they clash with shadcn's names: accent → brand, the shadows → shadow-*.
+ */
+:root {
+  --canvas: #f6f5f4;
+  --surface: #fff;
+  --ink-1: rgba(0, 0, 0, 0.04);
+  --ink-2: rgba(0, 0, 0, 0.06);
+  --ink-3: rgba(0, 0, 0, 0.08);
+  --line: rgba(0, 0, 0, 0.06);
+  --line-2: rgba(0, 0, 0, 0.1);
+  --text: #7a7a7d;
+  --strong: #262628;
+  --faint: #9a9a9d;
+  --icon: #707074;
+  --brand: #3b82f6;
+  --brand-soft: rgba(59, 130, 246, 0.12);
+  --brand-press: #2f74e6;
+  --success: #22c55e;
+  --success-soft: rgba(34, 197, 94, 0.12);
+  --success-text: #15803d;
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.1);
+  --danger-text: #b91c1c;
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.1);
+  --shadow-float: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 4px 16px rgba(0, 0, 0, 0.12), 0 12px 32px rgba(0, 0, 0, 0.08);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #111113;
+  --surface: #1a1a1d;
+  --ink-1: rgba(255, 255, 255, 0.05);
+  --ink-2: rgba(255, 255, 255, 0.07);
+  --ink-3: rgba(255, 255, 255, 0.1);
+  --line: rgba(255, 255, 255, 0.08);
+  --line-2: rgba(255, 255, 255, 0.14);
+  --text: #9d9da1;
+  --strong: #ececee;
+  --faint: #6c6c70;
+  --icon: #9a9aa0;
+  --brand-soft: rgba(59, 130, 246, 0.2);
+  --shadow-float: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+/* shadcn's variables, expressed in stageshow tokens. */
+:root {
+  --radius: 8px;
+  --background: var(--surface);
+  --foreground: var(--strong);
+  --card: var(--surface);
+  --card-foreground: var(--strong);
+  --popover: var(--surface);
+  --popover-foreground: var(--strong);
+  --primary: var(--brand);
+  --primary-foreground: #fff;
+  --secondary: var(--ink-2);
+  --secondary-foreground: var(--strong);
+  --muted: var(--ink-1);
+  --muted-foreground: var(--text);
+  --accent: var(--ink-2);
+  --accent-foreground: var(--strong);
+  --destructive: var(--danger);
+  --border: var(--line-2);
+  --input: var(--line-2);
+  --ring: var(--brand);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-ink-1: var(--ink-1);
+  --color-ink-2: var(--ink-2);
+  --color-line: var(--line);
+  --color-strong: var(--strong);
+  --color-faint: var(--faint);
+  --color-icon: var(--icon);
+  --color-brand: var(--brand);
+  --color-brand-soft: var(--brand-soft);
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --shadow-float: var(--shadow-float);
+  --shadow-card: var(--shadow-card);
+  --font-sans: system-ui, -apple-system, "PingFang SC", sans-serif;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+}
