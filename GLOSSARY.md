@@ -88,6 +88,25 @@ The agent the Learner asks questions about the language. It can add Items and Le
 How advanced the Learner is in one Target language, set by the Learner on that language's native scale: an HSK 3.0 band (1–9) for Chinese, a CEFR level (A1–C2) for Dutch. Agents pitch their language to it.
 _Avoid_: Difficulty, proficiency, grade
 
+**Known word**:
+A Word the Learner reliably recognises when reading it: its Recognition card has matured. Production, Sentences and Corrections don't count.
+_Avoid_: Learned word, mastered word
+
+**Study day**:
+A day on which the Learner rated at least one Card or sent at least one Conversation message in a Target language. A day ends at 4 am local time, not midnight.
+_Avoid_: Active day
+
+**Streak**:
+The run of consecutive Study days in one Target language, up to today.
+
+**Daily goal**:
+How many Card ratings the Learner aims for each day in one Target language. A goal, not a cap: due Cards past it are still shown, and missing it doesn't break the Streak.
+_Avoid_: Daily target, quota
+
+**New card limit**:
+The most Cards that may be shown for the first time per day in one Target language.
+_Avoid_: New card cap
+
 ## Settings
 
 **Provider**:
