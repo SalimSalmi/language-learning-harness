@@ -4,10 +4,17 @@
 # Node
 node_modules/
 dist/
+*.log
+*.local
 
 # Env
 .env
 .env.*
+
+# Editors
+.vscode/*
+!.vscode/extensions.json
+.idea
 
 # Claude Code local state
 .claude/worktrees/
