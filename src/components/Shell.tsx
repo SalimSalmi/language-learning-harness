@@ -1,8 +1,8 @@
 import { NavLink, Outlet } from "react-router";
 import { ChartLine, Layers, MessagesSquare, RotateCcw, Settings, type LucideIcon } from "lucide-react";
-import { useSettings } from "@/lib/settings";
+import { useLanguages, useSettings } from "@/lib/settings";
 import { useApplyTheme } from "@/lib/theme";
-import { LevelPrompt } from "@/components/LevelPrompt";
+import { LevelDialog } from "@/components/LevelDialog";
 
 const NAV: { to: string; label: string; icon: LucideIcon }[] = [
   { to: "/review", label: "Review", icon: RotateCcw },
@@ -25,11 +25,14 @@ function RailLink({ to, label, icon: Icon }: { to: string; label: string; icon: 
 
 export function Shell() {
   const settings = useSettings();
+  const languages = useLanguages().data;
   useApplyTheme(settings.data?.theme);
 
   return (
     <div className="grid h-dvh grid-cols-[200px_1fr]">
-      <nav className="flex flex-col gap-0.5 border-r border-line bg-canvas px-2 pt-5 pb-4">
+      <nav className="flex flex-col gap-0.5 border-r border-line bg-canvas px-2 pb-4">
+        {/* No title bar: this strip holds the macOS window buttons (trafficLightPosition) and drags the window. */}
+        <div data-tauri-drag-region className="h-12 shrink-0" />
         {NAV.map((n) => (
           <RailLink key={n.to} {...n} />
         ))}
@@ -43,7 +46,8 @@ export function Shell() {
           <Outlet />
         )}
       </main>
-      {settings.data && <LevelPrompt settings={settings.data} />}
+      {/* A fresh install: the Learner picks their first language and its Level before anything else. */}
+      {settings.data?.activeLanguage === null && languages && <LevelDialog languages={languages} />}
     </div>
   );
 }

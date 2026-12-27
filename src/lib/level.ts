@@ -1,12 +1,6 @@
 import type { Language, Settings_Serialize as Settings } from "@/bindings";
 
-/**
- * What the first-open prompt must ask, or `null` when nothing:
- * `{ language: null }` on a fresh install (pick a language, then its Level);
- * `{ language }` when the active language hasn't had its Level picked yet.
- */
-export function firstOpenPrompt(s: Settings): { language: Language | null } | null {
-  if (s.activeLanguage === null) return { language: null };
-  const active = s.languages.find((l) => l.language === s.activeLanguage);
-  return active?.level === null ? { language: s.activeLanguage } : null;
+/** Whether the Learner must pick `language`'s Level before switching to it (its first open). */
+export function needsLevel(s: Settings, language: Language): boolean {
+  return s.languages.find((l) => l.language === language)?.level == null;
 }

@@ -1,13 +1,15 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { ChevronRight } from "lucide-react";
-import type { Theme } from "@/bindings";
+import type { Language, Theme } from "@/bindings";
 import { Page } from "@/components/Page";
+import { LanguageSelect } from "@/components/LanguageSelect";
+import { LevelDialog } from "@/components/LevelDialog";
 import { LevelSelect } from "@/components/LevelSelect";
-import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { needsLevel } from "@/lib/level";
 import { useLanguages, useSetActiveLanguage, useSetLevel, useSetPinyin, useSetTheme, useSettings } from "@/lib/settings";
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
@@ -37,29 +39,26 @@ export function SettingsScreen() {
   const setLevel = useSetLevel();
   const setPinyin = useSetPinyin();
   const setTheme = useSetTheme();
+  // A language picked before its first open: its Level is asked first, and the switch can be cancelled.
+  const [switchTo, setSwitchTo] = useState<Language | null>(null);
   // No active language yet means the first-open prompt is up; there's nothing to configure behind it.
   if (!settings || !languages || !settings.activeLanguage) return <Page title="Settings">{null}</Page>;
 
   const info = languages.find((l) => l.language === settings.activeLanguage)!;
-  const mine = settings.languages.find((l) => l.language === settings.activeLanguage)!;
+  const active = settings.languages.find((l) => l.language === settings.activeLanguage)!;
 
   return (
     <Page title="Settings">
       <div className="flex max-w-[520px] flex-col gap-3">
         <Group title="Language">
-          <div className="flex gap-2" role="radiogroup" aria-label="Active language">
-            {languages.map((l) => (
-              <Button
-                key={l.language}
-                role="radio"
-                aria-checked={l.language === settings.activeLanguage}
-                variant={l.language === settings.activeLanguage ? "default" : "outline"}
-                onClick={() => setActive.mutate(l.language)}
-              >
-                {l.name}
-              </Button>
-            ))}
-          </div>
+          <Row label="Learning" htmlFor="language">
+            <LanguageSelect
+              id="language"
+              languages={languages}
+              value={settings.activeLanguage}
+              onChange={(l) => (needsLevel(settings, l) ? setSwitchTo(l) : setActive.mutate(l))}
+            />
+          </Row>
           <p className="text-xs text-muted-foreground">Cards, reviews, Streak, stats and Conversations are kept per language.</p>
         </Group>
 
@@ -68,7 +67,7 @@ export function SettingsScreen() {
             <LevelSelect
               id="level"
               levels={info.levels}
-              value={mine.level ?? undefined}
+              value={active.level ?? undefined}
               onChange={(level) => setLevel.mutate({ language: info.language, level })}
             />
           </Row>
@@ -76,7 +75,7 @@ export function SettingsScreen() {
             <Row label="Show pinyin" htmlFor="pinyin">
               <Switch
                 id="pinyin"
-                checked={mine.pinyin}
+                checked={active.pinyin}
                 onCheckedChange={(on) => setPinyin.mutate({ language: info.language, on })}
               />
             </Row>
@@ -105,6 +104,15 @@ export function SettingsScreen() {
           </Link>
         </Group>
       </div>
+      {switchTo && (
+        <LevelDialog
+          key={switchTo}
+          languages={languages}
+          language={switchTo}
+          onCancel={() => setSwitchTo(null)}
+          onDone={() => setSwitchTo(null)}
+        />
+      )}
     </Page>
   );
 }

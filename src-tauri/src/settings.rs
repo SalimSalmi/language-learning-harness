@@ -126,8 +126,16 @@ pub fn get(conn: &Connection) -> Result<Settings> {
     Ok(Settings { active_language: lang.as_deref().map(Language::from_code), theme: Theme::from_code(&theme), languages })
 }
 
-pub fn set_active_language(conn: &Connection, language: Language) -> Result<()> {
-    conn.execute("UPDATE app_settings SET active_language = ?1 WHERE id = 1", [language.code()])?;
+/// Only a language whose Level has been picked can be active, so the app never runs without a Level.
+pub fn set_active_language(conn: &Connection, language: Language) -> crate::error::Result<()> {
+    let changed = conn.execute(
+        "UPDATE app_settings SET active_language = ?1 WHERE id = 1
+           AND EXISTS (SELECT 1 FROM language_settings WHERE language = ?1 AND level IS NOT NULL)",
+        [language.code()],
+    )?;
+    if changed == 0 {
+        return Err(crate::error::Error::Invalid(format!("pick a Level for {language:?} before switching to it")));
+    }
     Ok(())
 }
 
@@ -179,9 +187,9 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         {
             let conn = db::open(&path).unwrap();
+            set_level(&conn, Language::Nl, "CEFR B1").unwrap();
             set_active_language(&conn, Language::Nl).unwrap();
             set_theme(&conn, Theme::Dark).unwrap();
-            set_level(&conn, Language::Nl, "CEFR B1").unwrap();
             set_pinyin(&conn, Language::Zh, false).unwrap();
         }
         let s = get(&db::open(&path).unwrap()).unwrap();
@@ -209,5 +217,16 @@ mod tests {
         let s = get(&conn).unwrap();
         assert_eq!(s.languages[0].level.as_deref(), Some("HSK 3.0 band 9"));
         assert_eq!(s.languages[1].level.as_deref(), Some("CEFR C2"));
+    }
+
+    #[test]
+    fn a_language_cant_be_activated_before_its_level_is_picked() {
+        let conn = db::open_in_memory().unwrap();
+        assert!(set_active_language(&conn, Language::Nl).is_err());
+        assert_eq!(get(&conn).unwrap().active_language, None);
+
+        set_level(&conn, Language::Nl, "CEFR A2").unwrap();
+        set_active_language(&conn, Language::Nl).unwrap();
+        assert_eq!(get(&conn).unwrap().active_language, Some(Language::Nl));
     }
 }

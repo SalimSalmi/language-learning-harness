@@ -29,7 +29,7 @@ fn get_settings(db: State<Db>) -> CmdResult<Settings> {
 
 #[tauri::command]
 fn set_active_language(db: State<Db>, language: Language) -> CmdResult<()> {
-    with_db(&db, |c| Ok(settings::set_active_language(c, language)?))
+    with_db(&db, |c| settings::set_active_language(c, language))
 }
 
 #[tauri::command]

@@ -12,11 +12,17 @@
   "app": {
     "windows": [
       {
-        "title": "Language Learning Harness",
         "width": 1100,
         "height": 760,
         "minWidth": 800,
-        "minHeight": 560
+        "minHeight": 560,
+        "title": "Language Learning Harness",
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 18,
+          "y": 27
+        }
       }
     ],
     "security": {
