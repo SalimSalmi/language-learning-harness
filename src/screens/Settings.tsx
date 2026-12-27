@@ -37,7 +37,8 @@ export function SettingsScreen() {
   const setLevel = useSetLevel();
   const setPinyin = useSetPinyin();
   const setTheme = useSetTheme();
-  if (!settings || !languages) return <Page title="Settings">{null}</Page>;
+  // No active language yet means the first-open prompt is up; there's nothing to configure behind it.
+  if (!settings || !languages || !settings.activeLanguage) return <Page title="Settings">{null}</Page>;
 
   const info = languages.find((l) => l.language === settings.activeLanguage)!;
   const mine = settings.languages.find((l) => l.language === settings.activeLanguage)!;

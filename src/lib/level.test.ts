@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Settings_Serialize as Settings } from "@/bindings";
-import { languageNeedingLevel } from "./level";
+import { firstOpenPrompt } from "./level";
 
 const settings = (activeLanguage: Settings["activeLanguage"], zh: string | null, nl: string | null): Settings => ({
   activeLanguage,
@@ -11,16 +11,16 @@ const settings = (activeLanguage: Settings["activeLanguage"], zh: string | null,
   ],
 });
 
-describe("languageNeedingLevel", () => {
-  it("asks for the Level the first time a language is opened", () => {
-    expect(languageNeedingLevel(settings("zh", null, null))).toBe("zh");
+describe("firstOpenPrompt", () => {
+  it("asks for a language, then its Level, on a fresh install", () => {
+    expect(firstOpenPrompt(settings(null, null, null))).toEqual({ language: null });
   });
 
-  it("doesn't ask again once the active language has a Level", () => {
-    expect(languageNeedingLevel(settings("zh", "HSK 3.0 band 2", null))).toBeNull();
+  it("doesn't ask once the active language has a Level", () => {
+    expect(firstOpenPrompt(settings("zh", "HSK 3.0 band 2", null))).toBeNull();
   });
 
-  it("asks when switching to a language that hasn't been opened yet", () => {
-    expect(languageNeedingLevel(settings("nl", "HSK 3.0 band 2", null))).toBe("nl");
+  it("asks only for the Level when switching to a language that hasn't been opened yet", () => {
+    expect(firstOpenPrompt(settings("nl", "HSK 3.0 band 2", null))).toEqual({ language: "nl" });
   });
 });

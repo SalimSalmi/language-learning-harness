@@ -101,13 +101,14 @@ pub struct LanguageSettings {
 #[derive(Serialize, Type, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
-    pub active_language: Language,
+    /// `None` on a fresh install, until the Learner picks their first Target language.
+    pub active_language: Option<Language>,
     pub theme: Theme,
     pub languages: Vec<LanguageSettings>,
 }
 
 pub fn get(conn: &Connection) -> Result<Settings> {
-    let (lang, theme): (String, String) = conn.query_row(
+    let (lang, theme): (Option<String>, String) = conn.query_row(
         "SELECT active_language, theme FROM app_settings WHERE id = 1",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -122,7 +123,7 @@ pub fn get(conn: &Connection) -> Result<Settings> {
             )
         })
         .collect::<Result<_>>()?;
-    Ok(Settings { active_language: Language::from_code(&lang), theme: Theme::from_code(&theme), languages })
+    Ok(Settings { active_language: lang.as_deref().map(Language::from_code), theme: Theme::from_code(&theme), languages })
 }
 
 pub fn set_active_language(conn: &Connection, language: Language) -> Result<()> {
@@ -163,7 +164,7 @@ mod tests {
     fn fresh_db_has_defaults_and_no_level_yet() {
         let conn = db::open_in_memory().unwrap();
         let s = get(&conn).unwrap();
-        assert_eq!(s.active_language, Language::Zh);
+        assert_eq!(s.active_language, None, "the Learner picks their first language");
         assert_eq!(s.theme, Theme::System);
         assert_eq!(s.languages.len(), 2);
         for l in &s.languages {
@@ -186,7 +187,7 @@ mod tests {
         let s = get(&db::open(&path).unwrap()).unwrap();
         std::fs::remove_file(&path).unwrap();
 
-        assert_eq!(s.active_language, Language::Nl);
+        assert_eq!(s.active_language, Some(Language::Nl));
         assert_eq!(s.theme, Theme::Dark);
         assert_eq!(
             s.languages,

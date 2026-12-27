@@ -80,13 +80,15 @@ export type LanguageSettings_Serialize = {
 export type Settings = Settings_Serialize | Settings_Deserialize;
 
 export type Settings_Deserialize = {
-	activeLanguage: Language,
+	/**  `None` on a fresh install, until the Learner picks their first Target language. */
+	activeLanguage?: Language | null,
 	theme: Theme,
 	languages: LanguageSettings_Deserialize[],
 };
 
 export type Settings_Serialize = {
-	activeLanguage: Language,
+	/**  `None` on a fresh install, until the Learner picks their first Target language. */
+	activeLanguage: Language | null,
 	theme: Theme,
 	languages: LanguageSettings_Serialize[],
 };
