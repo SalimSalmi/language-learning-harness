@@ -15,6 +15,8 @@ export const commands = {
 	setDailyTargets: (language: Language, dailyGoal: number, newCardLimit: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_daily_targets", { language, dailyGoal, newCardLimit }, options),
 	reviewNext: (language: Language, options?: InvokeOptions) => __TAURI_INVOKE<Queue_Serialize>("review_next", { language }, options),
 	rateCard: (cardId: string, rating: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("rate_card", { cardId, rating }, options),
+	/** Today-only shortcuts from the "All done" screen. */
+	addExtras: (language: Language, newCards: number, ahead: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("add_extras", { language, newCards, ahead }, options),
 	listItems: (language: Language, options?: InvokeOptions) => __TAURI_INVOKE<Item_Serialize[]>("list_items", { language }, options),
 	getItem: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Item_Serialize>("get_item", { id }, options),
 	updateItem: (id: string, edit: ItemEdit_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_item", { id, edit }, options),
@@ -224,6 +226,10 @@ export type Queue_Deserialize = {
 	/**  What's left today, including `card`. */
 	due: number,
 	new: number,
+	/**  New Cards past today's New card limit, which `add_extras` can let in. */
+	moreNew: number,
+	/**  Cards not due yet that `add_extras` can bring forward. */
+	moreAhead: number,
 };
 
 export type Queue_Serialize = {
@@ -235,6 +241,10 @@ export type Queue_Serialize = {
 	/**  What's left today, including `card`. */
 	due: number,
 	new: number,
+	/**  New Cards past today's New card limit, which `add_extras` can let in. */
+	moreNew: number,
+	/**  Cards not due yet that `add_extras` can bring forward. */
+	moreAhead: number,
 };
 
 export type ReviewCard = ReviewCard_Serialize | ReviewCard_Deserialize;

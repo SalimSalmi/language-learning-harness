@@ -287,49 +287,85 @@ pub struct Queue {
     /// What's left today, including `card`.
     pub due: u32,
     pub new: u32,
+    /// New Cards past today's New card limit, which `add_extras` can let in.
+    pub more_new: u32,
+    /// Cards not due yet that `add_extras` can bring forward.
+    pub more_ahead: u32,
+}
+
+/// The SQL pieces of today's queue. Parameters: ?1 language, ?2 today's Study day number.
+struct QueueSql {
+    /// Every Card that could be reviewed today: not suspended or deleted, and not held back
+    /// because its sibling was rated today.
+    from: String,
+    /// The Card's latest rating today was Again, so it comes back today.
+    again: String,
+    /// In today's queue: new, due, rated Again today, or brought forward for today and not yet reviewed.
+    in_queue: String,
+    /// Not due and not reviewed today: what can be brought forward.
+    ahead: String,
+}
+
+fn queue_sql() -> QueueSql {
+    let rated_today = format!("r.source = 'review' AND {} = ?2", study_day("r.reviewed_at"));
+    let reviewed = format!("EXISTS (SELECT 1 FROM review_log r WHERE r.card_id = c.id AND {rated_today})");
+    let from = format!(
+        "FROM card c JOIN item i ON i.id = c.item_id LEFT JOIN card_state s ON s.card_id = c.id
+         WHERE i.language = ?1 AND NOT i.suspended AND i.deleted_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM card sib JOIN review_log r ON r.card_id = sib.id
+                           WHERE sib.item_id = c.item_id AND sib.id <> c.id AND {rated_today})"
+    );
+    let again = format!("coalesce((SELECT r.rating FROM review_log r WHERE r.card_id = c.id AND {rated_today} ORDER BY r.id DESC LIMIT 1) = 1, 0)");
+    let brought_forward = "EXISTS (SELECT 1 FROM review_ahead a WHERE a.card_id = c.id AND a.day = ?2)";
+    QueueSql {
+        in_queue: format!("(s.card_id IS NULL OR s.due_day <= ?2 OR {again} OR ({brought_forward} AND NOT {reviewed}))"),
+        ahead: format!("s.due_day > ?2 AND NOT {reviewed} AND NOT {brought_forward}"),
+        from,
+        again,
+    }
 }
 
 /// The next Card to review: due Cards first (most overdue first), then new Cards in deck order up to
-/// the New card limit. Suspended and deleted Items are skipped, and once one Card of an Item is
-/// rated its sibling is held until the next Study day.
+/// the New card limit, then Cards rated Again today. Suspended and deleted Items are skipped, and
+/// once one Card of an Item is rated its sibling is held until the next Study day.
 pub fn next_card(conn: &Connection, language: Language, now: &str) -> Result<Queue> {
     let lang = language.code();
-    let today: i64 = conn.query_row(&format!("SELECT {}", study_day("?1")), [now], |r| r.get(0))?;
-    let rated_today = format!("r.source = 'review' AND {} = ?2", study_day("r.reviewed_at"));
-    let (daily_goal, new_card_limit): (u32, u32) = conn.query_row(
-        "SELECT daily_goal, new_card_limit FROM language_settings WHERE language = ?1",
-        [lang],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+    let today = day_of(conn, now)?;
+    let QueueSql { from, again, in_queue, ahead } = queue_sql();
+    let (daily_goal, new_card_limit, extra_new): (u32, u32, u32) = conn.query_row(
+        "SELECT daily_goal, new_card_limit, coalesce((SELECT cards FROM extra_new WHERE language = ?1 AND day = ?2), 0)
+         FROM language_settings WHERE language = ?1",
+        params![lang, today],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let (reviewed_today, new_today): (u32, u32) = conn.query_row(
         &format!(
             "SELECT count(*), count(*) FILTER (WHERE NOT EXISTS
                (SELECT 1 FROM review_log e WHERE e.card_id = r.card_id AND e.source = 'review' AND e.id < r.id))
              FROM review_log r JOIN card c ON c.id = r.card_id JOIN item i ON i.id = c.item_id
-             WHERE i.language = ?1 AND {rated_today}"
+             WHERE i.language = ?1 AND r.source = 'review' AND {} = ?2",
+            study_day("r.reviewed_at")
         ),
         params![lang, today],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let new_left = new_card_limit.saturating_sub(new_today);
+    let new_left = (new_card_limit + extra_new).saturating_sub(new_today);
 
-    let candidates = format!(
-        "FROM card c JOIN item i ON i.id = c.item_id LEFT JOIN card_state s ON s.card_id = c.id
-         WHERE i.language = ?1 AND NOT i.suspended AND i.deleted_at IS NULL
-           AND (s.due_day <= ?2 OR s.card_id IS NULL)
-           AND NOT EXISTS (SELECT 1 FROM card sib JOIN review_log r ON r.card_id = sib.id
-                           WHERE sib.item_id = c.item_id AND sib.id <> c.id AND {rated_today})"
-    );
-    let (due, new_available): (u32, u32) = conn.query_row(
-        &format!("SELECT count(s.card_id), count(*) - count(s.card_id) {candidates}"),
+    let (due, new_available, more_ahead): (u32, u32, u32) = conn.query_row(
+        &format!(
+            "SELECT count(*) FILTER (WHERE s.card_id IS NOT NULL AND {in_queue}),
+                    count(*) FILTER (WHERE s.card_id IS NULL),
+                    count(*) FILTER (WHERE {ahead}) {from}"
+        ),
         params![lang, today],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let card = conn
         .query_row(
             &format!(
-                "SELECT c.id, c.direction, {ITEM_COLUMNS} {candidates} AND (s.card_id IS NOT NULL OR ?3 > 0)
-                 ORDER BY s.card_id IS NULL, s.due_day, i.deck_rank IS NULL, i.deck_rank, i.id, c.direction = 'production'
+                "SELECT c.id, c.direction, {ITEM_COLUMNS} {from} AND {in_queue} AND (s.card_id IS NOT NULL OR ?3 > 0)
+                 ORDER BY CASE WHEN s.card_id IS NULL THEN 1 WHEN {again} THEN 2 ELSE 0 END,
+                          s.due_day, i.deck_rank IS NULL, i.deck_rank, i.id, c.direction = 'production'
                  LIMIT 1"
             ),
             params![lang, today, new_left],
@@ -342,7 +378,43 @@ pub fn next_card(conn: &Connection, language: Language, now: &str) -> Result<Que
             },
         )
         .optional()?;
-    Ok(Queue { card, reviewed_today, daily_goal, due, new: new_available.min(new_left) })
+    let new = new_available.min(new_left);
+    Ok(Queue { card, reviewed_today, daily_goal, due, new, more_new: new_available - new, more_ahead })
+}
+
+/// Today-only shortcuts: let `new_cards` more new Cards in past the New card limit, and bring
+/// forward the `ahead` Cards due soonest (one per Item, as siblings hold each other back).
+pub fn add_extras(conn: &Connection, language: Language, new_cards: u32, ahead: u32, now: &str) -> Result<()> {
+    let lang = language.code();
+    let today = day_of(conn, now)?;
+    let tx = conn.unchecked_transaction()?;
+    if new_cards > 0 {
+        tx.execute(
+            "INSERT INTO extra_new (language, day, cards) VALUES (?1, ?2, ?3)
+             ON CONFLICT DO UPDATE SET cards = cards + excluded.cards",
+            params![lang, today, new_cards],
+        )?;
+    }
+    if ahead > 0 {
+        let QueueSql { from, ahead: not_due, .. } = queue_sql();
+        let soonest: Vec<(String, String)> = tx
+            .prepare(&format!(
+                "SELECT c.id, c.item_id {from} AND {not_due}
+                 ORDER BY s.due_day, i.deck_rank IS NULL, i.deck_rank, i.id, c.direction = 'production'"
+            ))?
+            .query_map(params![lang, today], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut items = std::collections::HashSet::new();
+        for (card_id, _) in soonest.into_iter().filter(|(_, item)| items.insert(item.clone())).take(ahead as usize) {
+            tx.execute("INSERT INTO review_ahead (card_id, day) VALUES (?1, ?2)", params![card_id, today])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn day_of(conn: &Connection, at: &str) -> Result<i64> {
+    Ok(conn.query_row(&format!("SELECT {}", study_day("?1")), [at], |r| r.get(0))?)
 }
 
 /// Rates a Card 1–4 (Again, Hard, Good, Easy): appends it to the log and updates the FSRS cache.
@@ -362,7 +434,7 @@ pub fn rate(conn: &Connection, card_id: &str, rating: u8, at: &str) -> Result<()
 
 /// One FSRS step for one rating: the only code that writes `card_state`, used live and on replay.
 fn schedule(conn: &Connection, card_id: &str, rating: u8, at: &str) -> Result<()> {
-    let day: i64 = conn.query_row(&format!("SELECT {}", study_day("?1")), [at], |r| r.get(0))?;
+    let day = day_of(conn, at)?;
     let retention: f32 = conn.query_row(
         "SELECT l.desired_retention FROM card c JOIN item i ON i.id = c.item_id
          JOIN language_settings l ON l.language = i.language WHERE c.id = ?1",
@@ -454,12 +526,18 @@ mod tests {
 
     const MON_9AM: &str = "2026-12-28T09:00:00+01:00";
 
-    /// Rates every Card the queue offers with `rating`, returning what was shown.
+    /// Rates every Card the queue offers with `rating`, returning what was shown. A Card rated Again
+    /// comes back the same day; that second showing is rated Good so the queue empties.
     fn drain(conn: &Connection, at: &str, rating: u8) -> Vec<(String, Direction)> {
         let mut shown = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         while let Some(c) = next_card(conn, Language::Zh, at).unwrap().card {
-            shown.push((c.item.text.clone(), c.direction));
-            rate(conn, &c.card_id, rating, at).unwrap();
+            let again = !seen.insert(c.card_id.clone());
+            assert!(shown.len() < 100, "the queue never empties: {shown:?}");
+            if !again {
+                shown.push((c.item.text.clone(), c.direction));
+            }
+            rate(conn, &c.card_id, if again { 3 } else { rating }, at).unwrap();
         }
         shown
     }
@@ -637,5 +715,55 @@ mod tests {
             assert_eq!((q.new, q.due), (10, 0));
             println!("{code}: {} Items, first {:?}", items.len(), q.card.unwrap().item);
         }
+    }
+
+    #[test]
+    fn a_card_rated_again_comes_back_the_same_day_until_rated_otherwise() {
+        let conn = with_starter();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 2).unwrap();
+        let first = next_card(&conn, Language::Zh, MON_9AM).unwrap().card.unwrap();
+        rate(&conn, &first.card_id, 1, MON_9AM).unwrap();
+        // The other new Card first, then the one rated Again; Good lets it go.
+        assert_eq!(drain(&conn, MON_9AM, 3), [("你".into(), Direction::Recognition), ("我".into(), Direction::Recognition)]);
+        // Rated Again twice: back twice.
+        let conn = with_starter();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1).unwrap();
+        let mut shown = Vec::new();
+        for rating in [1, 1, 3] {
+            let c = next_card(&conn, Language::Zh, MON_9AM).unwrap().card.unwrap();
+            shown.push(c.item.text.clone());
+            rate(&conn, &c.card_id, rating, MON_9AM).unwrap();
+        }
+        assert_eq!(shown, ["我", "我", "我"]);
+        assert_eq!(next_card(&conn, Language::Zh, MON_9AM).unwrap().card, None);
+    }
+
+    #[test]
+    fn extra_new_cards_apply_to_today_only() {
+        let conn = with_starter();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1).unwrap();
+        drain(&conn, MON_9AM, 3);
+        let q = next_card(&conn, Language::Zh, MON_9AM).unwrap();
+        assert_eq!((q.card, q.more_new), (None, 6), "three unseen Words, two Cards each");
+        add_extras(&conn, Language::Zh, 2, 0, MON_9AM).unwrap();
+        assert_eq!(drain(&conn, MON_9AM, 3), [("你".into(), Direction::Recognition), ("银行".into(), Direction::Recognition)]);
+        // Tomorrow the New card limit is back to 1.
+        assert_eq!(next_card(&conn, Language::Zh, "2026-12-29T10:00:00+01:00").unwrap().new, 1);
+    }
+
+    #[test]
+    fn extra_reviews_bring_forward_the_cards_due_soonest_once() {
+        let conn = with_starter();
+        drain(&conn, MON_9AM, 4);
+        drain(&conn, "2026-12-29T10:00:00+01:00", 4);
+        let wed = "2026-12-30T10:00:00+01:00";
+        let q = next_card(&conn, Language::Zh, wed).unwrap();
+        assert_eq!((q.card, q.more_ahead), (None, 8));
+        add_extras(&conn, Language::Zh, 0, 2, wed).unwrap();
+        let shown = drain(&conn, wed, 3);
+        // Monday's Recognition cards are due before Tuesday's Production cards.
+        assert_eq!(shown, [("我".into(), Direction::Recognition), ("你".into(), Direction::Recognition)]);
+        // 我 and 你's Production cards are held back by their siblings today.
+        assert_eq!(next_card(&conn, Language::Zh, wed).unwrap().more_ahead, 4);
     }
 }

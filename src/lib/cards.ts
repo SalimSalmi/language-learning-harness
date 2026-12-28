@@ -26,6 +26,10 @@ function useCardsMutation<T, R>(run: (arg: T) => Promise<R>) {
 }
 
 export const useRate = () => useCardsMutation(({ cardId, rating }: { cardId: string; rating: number }) => commands.rateCard(cardId, rating));
+export const useAddExtras = () =>
+  useCardsMutation(({ language, newCards, ahead }: { language: Language; newCards: number; ahead: number }) =>
+    commands.addExtras(language, newCards, ahead),
+  );
 export const useUpdateItem = () => useCardsMutation(({ id, edit }: { id: string; edit: ItemEdit }) => commands.updateItem(id, edit));
 export const useSetSuspended = () =>
   useCardsMutation(({ id, suspended }: { id: string; suspended: boolean }) => commands.setSuspended(id, suspended));

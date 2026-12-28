@@ -5,7 +5,7 @@ import type { Item_Serialize as Item, ReviewCard_Serialize as ReviewCard } from 
 import { Empty, Page } from "@/components/Page";
 import { WordText } from "@/components/WordText";
 import { Button } from "@/components/ui/button";
-import { useActive, useQueue, useRate } from "@/lib/cards";
+import { useActive, useAddExtras, useQueue, useRate } from "@/lib/cards";
 
 const RATINGS = ["Again", "Hard", "Good", "Easy"] as const;
 
@@ -17,12 +17,15 @@ export function Review() {
 function Queue({ language }: { language: Item["language"] }) {
   const queue = useQueue(language);
   const rate = useRate();
+  const extras = useAddExtras();
   const [flippedFor, setFlippedFor] = useState<string | null>(null);
   const card = queue.data?.card ?? null;
   const flipped = card !== null && flippedFor === card.cardId;
 
   const submit = (rating: number) => {
-    if (card && flipped && !rate.isPending) rate.mutate({ cardId: card.cardId, rating });
+    if (!card || !flipped || rate.isPending) return;
+    setFlippedFor(null);
+    rate.mutate({ cardId: card.cardId, rating });
   };
 
   // Space flips, 1–4 rate.
@@ -40,7 +43,7 @@ function Queue({ language }: { language: Item["language"] }) {
 
   if (queue.isError) return <Empty>Couldn't load your Cards: {String(queue.error)}</Empty>;
   if (!queue.data) return null;
-  const { reviewedToday, dailyGoal, due, new: fresh } = queue.data;
+  const { reviewedToday, dailyGoal, due, new: fresh, moreNew, moreAhead } = queue.data;
 
   return (
     <div className="flex flex-1 flex-col items-center gap-4">
@@ -100,6 +103,22 @@ function Queue({ language }: { language: Item["language"] }) {
           <div className="text-sm text-muted-foreground">
             {reviewedToday >= dailyGoal ? "You met your Daily goal." : "Nothing else is due. New Cards arrive tomorrow."}
           </div>
+          {(moreNew > 0 || moreAhead > 0) && (
+            <div className="mt-2 flex gap-2">
+              {moreNew > 0 && (
+                <Button variant="outline" disabled={extras.isPending} onClick={() => extras.mutate({ language, newCards: 5, ahead: 0 })}>
+                  {Math.min(5, moreNew)} more new Cards
+                </Button>
+              )}
+              {moreAhead > 0 && (
+                <Button variant="outline" disabled={extras.isPending} onClick={() => extras.mutate({ language, newCards: 0, ahead: 10 })}>
+                  Review {Math.min(10, moreAhead)} ahead
+                </Button>
+              )}
+            </div>
+          )}
+          {moreNew + moreAhead > 0 && <div className="text-xs text-faint">Just for today.</div>}
+          {extras.error && <p className="text-sm text-destructive">{String(extras.error)}</p>}
         </div>
       )}
     </div>

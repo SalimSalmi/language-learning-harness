@@ -68,6 +68,12 @@ fn rate_card(db: State<Db>, card_id: String, rating: u8) -> CmdResult<()> {
     with_db(&db, |c| cards::rate(c, &card_id, rating, &cards::now(c)?))
 }
 
+/// Today-only shortcuts from the "All done" screen.
+#[tauri::command]
+fn add_extras(db: State<Db>, language: Language, new_cards: u32, ahead: u32) -> CmdResult<()> {
+    with_db(&db, |c| cards::add_extras(c, language, new_cards, ahead, &cards::now(c)?))
+}
+
 #[tauri::command]
 fn list_items(db: State<Db>, data: State<Data>, language: Language) -> CmdResult<Vec<Item>> {
     with_cards(&db, &data, language, |c, _| cards::list_items(c, language))
@@ -160,6 +166,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         set_daily_targets,
         review_next,
         rate_card,
+        add_extras,
         list_items,
         get_item,
         update_item,
