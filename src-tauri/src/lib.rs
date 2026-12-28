@@ -1,5 +1,6 @@
 mod db;
 mod error;
+mod langdata;
 mod settings;
 
 use rusqlite::Connection;
