@@ -1,13 +1,11 @@
 //! A Target language's data file: the dictionary, the tokeniser tables and the starter deck.
 //! Built offline by `scripts/build_langdata.py` (schema in `langdata.sql`), opened read-only.
 //! No LLM in this path.
-// Nothing calls this until the dictionary popup lands in phase 3.
-#![allow(dead_code)]
-
 use crate::settings::Language;
 use jieba_rs::Jieba;
 use rusqlite::Connection;
 use serde::Serialize;
+use std::cell::OnceCell;
 use specta::Type;
 
 /// A clickable token in a Target-language text.
@@ -15,8 +13,8 @@ use specta::Type;
 #[serde(rename_all = "camelCase")]
 pub struct Span {
     /// UTF-16 offsets into the text, so the frontend can `slice` it directly.
-    pub start: usize,
-    pub end: usize,
+    pub start: u32,
+    pub end: u32,
     /// Headwords to look up, best first. Empty when the dictionary has nothing for it.
     pub lemmas: Vec<String>,
 }
@@ -32,7 +30,7 @@ pub enum Provenance {
 #[derive(Serialize, Type, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
-    pub id: i64,
+    pub id: u32,
     /// zh: simplified headword; nl: lemma.
     pub headword: String,
     /// zh: pinyin with tone marks; nl: IPA.
@@ -49,8 +47,9 @@ pub struct Entry {
 pub struct LangData {
     conn: Connection,
     language: Language,
-    /// zh: seeded with the CC-CEDICT headwords only, so `has_word` means "has an entry".
-    jieba: Option<Jieba>,
+    /// zh: seeded with the CC-CEDICT headwords only, so `has_word` means "has an entry". Built on
+    /// first use: seeding takes a moment, and importing the starter deck doesn't need it.
+    jieba: OnceCell<Jieba>,
 }
 
 impl LangData {
@@ -60,83 +59,56 @@ impl LangData {
     }
 
     pub fn from_conn(conn: Connection, language: Language) -> rusqlite::Result<Self> {
-        let jieba = match language {
-            Language::Nl => None,
-            Language::Zh => {
-                let mut jieba = Jieba::empty();
-                let mut stmt = conn.prepare("SELECT headword, MAX(freq) FROM entry GROUP BY headword")?;
-                let mut rows = stmt.query([])?;
-                while let Some(r) = rows.next()? {
-                    jieba.add_word(&r.get::<_, String>(0)?, Some(r.get::<_, i64>(1)?.max(1) as usize), None);
-                }
-                drop(rows);
-                drop(stmt);
-                Some(jieba)
-            }
-        };
-        Ok(LangData { conn, language, jieba })
+        Ok(LangData { conn, language, jieba: OnceCell::new() })
+    }
+
+    fn jieba(&self) -> rusqlite::Result<&Jieba> {
+        if let Some(j) = self.jieba.get() {
+            return Ok(j);
+        }
+        let mut jieba = Jieba::empty();
+        let mut stmt = self.conn.prepare("SELECT headword, MAX(freq) FROM entry GROUP BY headword")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            jieba.add_word(&r.get::<_, String>(0)?, Some(r.get::<_, i64>(1)?.max(1) as usize), None);
+        }
+        Ok(self.jieba.get_or_init(|| jieba))
     }
 
     /// Every entry for a headword (a span's lemma), most frequent first.
     pub fn lookup(&self, headword: &str) -> rusqlite::Result<Vec<Entry>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, headword, reading, pos, gender, glosses, extra, provenance FROM entry
-             WHERE headword = ?1 ORDER BY freq DESC, id",
-        )?;
-        stmt.query_map([headword], |r| {
-            Ok(Entry {
-                id: r.get(0)?,
-                headword: r.get(1)?,
-                reading: r.get(2)?,
-                pos: r.get(3)?,
-                gender: r.get(4)?,
-                glosses: json(5, r.get(5)?)?,
-                extra: json(6, r.get(6)?)?,
-                provenance: match r.get_ref(7)?.as_str()? {
-                    "cedict" => Provenance::Cedict,
-                    "wiktionary" => Provenance::Wiktionary,
-                    other => return Err(rusqlite::Error::InvalidColumnType(7, other.into(), rusqlite::types::Type::Text)),
-                },
-            })
-        })?
-        .collect()
+        let mut stmt = self.conn.prepare_cached(&format!("{ENTRY_SELECT} WHERE headword = ?1 ORDER BY freq DESC, id"))?;
+        stmt.query_map([headword], entry_row)?.collect()
+    }
+
+    /// The starter deck's entries, in deck order.
+    pub fn starter_deck(&self) -> rusqlite::Result<Vec<Entry>> {
+        let mut stmt = self.conn.prepare(&format!("{ENTRY_SELECT} JOIN deck d ON d.entry_id = entry.id ORDER BY d.rank"))?;
+        stmt.query_map([], entry_row)?.collect()
     }
 
     pub fn tokenise(&self, text: &str) -> rusqlite::Result<Vec<Span>> {
         match self.language {
-            Language::Zh => Ok(self.tokenise_zh(text)),
+            Language::Zh => self.tokenise_zh(text),
             Language::Nl => self.tokenise_nl(text),
         }
     }
 
     /// jieba with HMM on. Every segment that holds a letter or digit becomes a span.
-    fn tokenise_zh(&self, text: &str) -> Vec<Span> {
-        let jieba = self.jieba.as_ref().expect("zh data has a jieba");
+    fn tokenise_zh(&self, text: &str) -> rusqlite::Result<Vec<Span>> {
+        let jieba = self.jieba()?;
         let mut pos = 0;
         let mut spans = Vec::new();
         for token in jieba.cut(text, true) {
             let len = token.word.encode_utf16().count();
             if token.word.chars().any(char::is_alphanumeric) {
-                spans.push(Span { start: pos, end: pos + len, lemmas: self.lemmas_zh(token.word) });
+                spans.push(Span { start: pos as u32, end: (pos + len) as u32, lemmas: lemmas_zh(jieba, token.word) });
             }
             pos += len;
         }
-        spans
+        Ok(spans)
     }
 
-    /// The segment's own entry, or failing that its longest headword prefix, then its single characters.
-    fn lemmas_zh(&self, word: &str) -> Vec<String> {
-        let jieba = self.jieba.as_ref().expect("zh data has a jieba");
-        let ends: Vec<usize> = word.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
-        let mut lemmas: Vec<String> = ends.iter().rev().map(|&e| &word[..e]).find(|w| jieba.has_word(w)).map(String::from).into_iter().collect();
-        for c in word.chars() {
-            let c = c.to_string();
-            if jieba.has_word(&c) && !lemmas.contains(&c) {
-                lemmas.push(c);
-            }
-        }
-        lemmas
-    }
 
     /// Split on letters, look each form up in the form table, then link a finite verb with its
     /// clause-final particle (`Ik belde hem op` → `opbellen`), keeping the plain lemma after it.
@@ -149,7 +121,7 @@ impl LangData {
         let mut spans = Vec::with_capacity(tokens.len());
         for t in &tokens {
             let lemmas = lemmas_of.query_map([t.text.to_lowercase()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-            spans.push(Span { start: t.start, end: t.end, lemmas });
+            spans.push(Span { start: t.start as u32, end: t.end as u32, lemmas });
         }
 
         // ponytail: the particle must be the clause's last word; a clause-final infinitive or
@@ -173,6 +145,38 @@ impl LangData {
         }
         Ok(spans)
     }
+}
+
+/// The segment's own entry, or failing that its longest headword prefix, then its single characters.
+fn lemmas_zh(jieba: &Jieba, word: &str) -> Vec<String> {
+    let ends: Vec<usize> = word.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
+    let mut lemmas: Vec<String> = ends.iter().rev().map(|&e| &word[..e]).find(|w| jieba.has_word(w)).map(String::from).into_iter().collect();
+    for c in word.chars() {
+        let c = c.to_string();
+        if jieba.has_word(&c) && !lemmas.contains(&c) {
+            lemmas.push(c);
+        }
+    }
+    lemmas
+}
+
+const ENTRY_SELECT: &str = "SELECT entry.id, headword, reading, pos, gender, glosses, extra, provenance FROM entry";
+
+fn entry_row(r: &rusqlite::Row) -> rusqlite::Result<Entry> {
+    Ok(Entry {
+        id: r.get(0)?,
+        headword: r.get(1)?,
+        reading: r.get(2)?,
+        pos: r.get(3)?,
+        gender: r.get(4)?,
+        glosses: json(5, r.get(5)?)?,
+        extra: json(6, r.get(6)?)?,
+        provenance: match r.get_ref(7)?.as_str()? {
+            "cedict" => Provenance::Cedict,
+            "wiktionary" => Provenance::Wiktionary,
+            other => return Err(rusqlite::Error::InvalidColumnType(7, other.into(), rusqlite::types::Type::Text)),
+        },
+    })
 }
 
 fn json<T: serde::de::DeserializeOwned>(col: usize, s: String) -> rusqlite::Result<T> {
@@ -222,34 +226,37 @@ fn dutch_tokens(text: &str) -> Vec<Token> {
     tokens
 }
 
+/// A tiny data file with the real schema. Entries are (headword, gloss); the starter deck holds
+/// them all, in order.
+#[cfg(test)]
+pub(crate) fn fixture(language: Language, entries: &[(&str, &str)], forms: &[(&str, &str)], separable: &[(&str, &str, &str)]) -> LangData {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!("langdata.sql")).unwrap();
+    let provenance = if language == Language::Zh { "cedict" } else { "wiktionary" };
+    for (headword, gloss) in entries {
+        conn.execute(
+            "INSERT INTO entry (headword, glosses, extra, freq, provenance) VALUES (?1, json_array(?2), '[]', 1, ?3)",
+            (headword, gloss, provenance),
+        )
+        .unwrap();
+        conn.execute("INSERT INTO deck (entry_id) VALUES (last_insert_rowid())", []).unwrap();
+    }
+    for (form, lemma) in forms {
+        conn.execute("INSERT INTO form VALUES (?1, ?2)", (form, lemma)).unwrap();
+    }
+    for (verb, particle, lemma) in separable {
+        conn.execute("INSERT INTO separable VALUES (?1, ?2, ?3)", (verb, particle, lemma)).unwrap();
+    }
+    LangData::from_conn(conn, language).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A tiny data file with the real schema. Entries are (headword, gloss).
-    fn fixture(language: Language, entries: &[(&str, &str)], forms: &[(&str, &str)], separable: &[(&str, &str, &str)]) -> LangData {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(include_str!("langdata.sql")).unwrap();
-        let provenance = if language == Language::Zh { "cedict" } else { "wiktionary" };
-        for (headword, gloss) in entries {
-            conn.execute(
-                "INSERT INTO entry (headword, glosses, extra, freq, provenance) VALUES (?1, json_array(?2), '[]', 1, ?3)",
-                (headword, gloss, provenance),
-            )
-            .unwrap();
-        }
-        for (form, lemma) in forms {
-            conn.execute("INSERT INTO form VALUES (?1, ?2)", (form, lemma)).unwrap();
-        }
-        for (verb, particle, lemma) in separable {
-            conn.execute("INSERT INTO separable VALUES (?1, ?2, ?3)", (verb, particle, lemma)).unwrap();
-        }
-        LangData::from_conn(conn, language).unwrap()
-    }
-
     fn slices(text: &str, spans: &[Span]) -> Vec<(String, Vec<String>)> {
         let units: Vec<u16> = text.encode_utf16().collect();
-        spans.iter().map(|s| (String::from_utf16(&units[s.start..s.end]).unwrap(), s.lemmas.clone())).collect()
+        spans.iter().map(|s| (String::from_utf16(&units[s.start as usize..s.end as usize]).unwrap(), s.lemmas.clone())).collect()
     }
 
     fn nl() -> LangData {

@@ -6,8 +6,8 @@ const settings = (zh: string | null, nl: string | null): Settings => ({
   activeLanguage: zh ? "zh" : null,
   theme: "system",
   languages: [
-    { language: "zh", level: zh, pinyin: true },
-    { language: "nl", level: nl, pinyin: true },
+    { language: "zh", level: zh, pinyin: true, dailyGoal: 50, newCardLimit: 10 },
+    { language: "nl", level: nl, pinyin: true, dailyGoal: 50, newCardLimit: 10 },
   ],
 });
 

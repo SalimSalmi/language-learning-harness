@@ -20,3 +20,12 @@ export const useSetLevel = () =>
   useSettingsMutation(({ language, level }: { language: Language; level: string }) => commands.setLevel(language, level));
 export const useSetPinyin = () =>
   useSettingsMutation(({ language, on }: { language: Language; on: boolean }) => commands.setPinyin(language, on));
+/** Also refetches the Review queue, which shows the Daily goal and applies the New card limit. */
+export function useSetDailyTargets() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ language, dailyGoal, newCardLimit }: { language: Language; dailyGoal: number; newCardLimit: number }) =>
+      commands.setDailyTargets(language, dailyGoal, newCardLimit),
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: keys.settings }), qc.invalidateQueries({ queryKey: ["cards"] })]),
+  });
+}

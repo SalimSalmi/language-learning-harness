@@ -6,6 +6,7 @@ import { Shell } from "@/components/Shell";
 import { Review } from "@/screens/Review";
 import { Conversations } from "@/screens/Conversations";
 import { Cards } from "@/screens/Cards";
+import { ItemDetail } from "@/screens/ItemDetail";
 import { Progress } from "@/screens/Progress";
 import { SettingsScreen } from "@/screens/Settings";
 import { Licences } from "@/screens/Licences";
@@ -22,6 +23,7 @@ const router = createMemoryRouter(
         { path: "/review", element: <Review /> },
         { path: "/conversations", element: <Conversations /> },
         { path: "/cards", element: <Cards /> },
+        { path: "/cards/:id", element: <ItemDetail /> },
         { path: "/progress", element: <Progress /> },
         { path: "/settings", element: <SettingsScreen /> },
         { path: "/settings/licences", element: <Licences /> },

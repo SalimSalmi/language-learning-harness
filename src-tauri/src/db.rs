@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// Plain SQL migrations, applied in order. `PRAGMA user_version` holds how many have run.
 /// Append only: never edit or reorder a migration that has shipped.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_settings.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_settings.sql"), include_str!("../migrations/0002_cards.sql")];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     migrate(Connection::open(path)?)
