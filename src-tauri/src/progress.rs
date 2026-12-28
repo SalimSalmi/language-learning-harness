@@ -1,0 +1,161 @@
+//! The Progress screen, computed from the review log on every open: no stored counters.
+
+use crate::cards::{day_of, study_day};
+use crate::error::Result;
+use crate::settings::Language;
+use rusqlite::Connection;
+use serde::Serialize;
+use specta::Type;
+
+#[derive(Serialize, Type, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub streak: u32,
+    pub longest_streak: u32,
+    /// Words whose Recognition card has FSRS stability of at least 21 days.
+    pub known_words: u32,
+    /// Conversations with at least one Learner message: 0 until phase 6.
+    pub conversations: u32,
+    /// The last 30 Study days, ending today.
+    pub days: Vec<Day>,
+    /// Today's Daily goal, which marks the days that met it.
+    pub daily_goal: u32,
+}
+
+#[derive(Serialize, Type, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Day {
+    /// The Study day's date, `YYYY-MM-DD`.
+    pub date: String,
+    /// Card ratings that day.
+    pub reviews: u32,
+}
+
+/// Ratings per Study day in `language`, oldest first. Signals aren't ratings, so they never count.
+// Phase 6 adds Conversation messages to what makes a Study day.
+fn reviews_per_day(conn: &Connection, language: Language) -> Result<Vec<(i64, u32)>> {
+    let day = study_day("r.reviewed_at");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {day} AS d, count(*) FROM review_log r JOIN card c ON c.id = r.card_id JOIN item i ON i.id = c.item_id
+         WHERE i.language = ?1 AND r.source = 'review' GROUP BY d ORDER BY d"
+    ))?;
+    Ok(stmt.query_map([language.code()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn stats(conn: &Connection, language: Language, now: &str) -> Result<Progress> {
+    let today = day_of(conn, now)?;
+    let days = reviews_per_day(conn, language)?;
+    // Runs of consecutive Study days, as (last day, length). No freezes.
+    let mut runs: Vec<(i64, u32)> = Vec::new();
+    for &(d, _) in &days {
+        match runs.last_mut() {
+            Some((last, len)) if *last == d - 1 => (*last, *len) = (d, *len + 1),
+            _ => runs.push((d, 1)),
+        }
+    }
+    // Today not studied yet doesn't break the streak until today's Study day ends.
+    let streak = runs.last().filter(|(last, _)| *last >= today - 1).map_or(0, |r| r.1);
+    let known_words = conn.query_row(
+        "SELECT count(*) FROM item i JOIN card c ON c.item_id = i.id AND c.direction = 'recognition'
+         JOIN card_state s ON s.card_id = c.id
+         WHERE i.language = ?1 AND i.kind = 'word' AND NOT i.suspended AND i.deleted_at IS NULL AND s.stability >= 21",
+        [language.code()],
+        |r| r.get(0),
+    )?;
+    let mut chart = Vec::with_capacity(30);
+    for d in today - 29..=today {
+        // Study day numbers count days since 1970-01-01; 2440587.5 is that date's Julian day.
+        let date = conn.query_row("SELECT date(?1 + 2440587.5)", [d], |r| r.get(0))?;
+        let reviews = days.iter().find(|x| x.0 == d).map_or(0, |x| x.1);
+        chart.push(Day { date, reviews });
+    }
+    let daily_goal = conn.query_row("SELECT daily_goal FROM language_settings WHERE language = ?1", [language.code()], |r| r.get(0))?;
+    Ok(Progress {
+        streak,
+        longest_streak: runs.iter().map(|r| r.1).max().unwrap_or(0),
+        known_words,
+        conversations: 0,
+        days: chart,
+        daily_goal,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cards::{self, ensure_starter, next_card, rate};
+    use crate::{db, langdata};
+
+    fn with_starter() -> Connection {
+        let conn = db::open_in_memory().unwrap();
+        let data = langdata::fixture(Language::Zh, &[("我", "I"), ("你", "you"), ("银行", "bank"), ("工作", "to work")], &[], &[]);
+        ensure_starter(&conn, &data, Language::Zh).unwrap();
+        conn
+    }
+
+    /// Rates the next Card in the queue at `at`.
+    fn review(conn: &Connection, at: &str, rating: u8) {
+        let c = next_card(conn, Language::Zh, at).unwrap().card.expect("a Card to review");
+        rate(conn, &c.card_id, rating, at).unwrap();
+    }
+
+    #[test]
+    fn the_streak_counts_study_days_that_end_at_4am_and_breaks_on_a_gap_day() {
+        let conn = with_starter();
+        // Mon, then Tue at 3:30 am (still Monday's Study day), Wed, Thu: Tue's Study day is a gap.
+        for at in ["2026-12-28T10:00:00+01:00", "2026-12-29T03:30:00+01:00", "2026-12-30T10:00:00+01:00", "2026-12-31T10:00:00+01:00"] {
+            review(&conn, at, 3);
+        }
+        let p = stats(&conn, Language::Zh, "2026-12-31T20:00:00+01:00").unwrap();
+        assert_eq!((p.streak, p.longest_streak), (2, 2));
+        // Friday before anything is rated: the streak still stands until Friday's Study day ends.
+        assert_eq!(stats(&conn, Language::Zh, "2027-01-01T12:00:00+01:00").unwrap().streak, 2);
+        // Saturday 3:59 am is still Friday; at 4 am Friday is missed and the streak is gone.
+        assert_eq!(stats(&conn, Language::Zh, "2027-01-02T03:59:00+01:00").unwrap().streak, 2);
+        assert_eq!(stats(&conn, Language::Zh, "2027-01-02T04:00:00+01:00").unwrap().streak, 0);
+        // Mon at 3:30 am is one day with Mon at 10, so it adds nothing; a rating at 4 am would.
+        review(&conn, "2027-01-02T04:00:00+01:00", 3);
+        let p = stats(&conn, Language::Zh, "2027-01-02T05:00:00+01:00").unwrap();
+        assert_eq!((p.streak, p.longest_streak), (1, 2));
+        assert_eq!(stats(&conn, Language::Nl, "2027-01-02T05:00:00+01:00").unwrap().streak, 0, "per language");
+    }
+
+    #[test]
+    fn a_known_word_has_a_recognition_card_stable_for_21_days_and_isnt_suspended_or_deleted() {
+        let conn = with_starter();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1).unwrap();
+        review(&conn, "2026-12-28T10:00:00+01:00", 4);
+        let later = "2027-03-01T10:00:00+01:00";
+        assert_eq!(stats(&conn, Language::Zh, later).unwrap().known_words, 0, "one Easy isn't 21 days stable");
+        // 我's Recognition card is due again; a second Easy makes it known.
+        let c = next_card(&conn, Language::Zh, later).unwrap().card.unwrap();
+        assert_eq!((c.item.text.as_str(), c.direction), ("我", cards::Direction::Recognition));
+        rate(&conn, &c.card_id, 4, later).unwrap();
+        assert_eq!(stats(&conn, Language::Zh, later).unwrap().known_words, 1);
+
+        cards::set_suspended(&conn, &c.item.id, true).unwrap();
+        assert_eq!(stats(&conn, Language::Zh, later).unwrap().known_words, 0, "suspended");
+        cards::set_suspended(&conn, &c.item.id, false).unwrap();
+        cards::delete_item(&conn, &c.item.id, later).unwrap();
+        assert_eq!(stats(&conn, Language::Zh, later).unwrap().known_words, 0, "deleted");
+    }
+
+    #[test]
+    fn the_chart_shows_ratings_per_study_day_for_the_last_30_days_without_signals() {
+        let conn = with_starter();
+        review(&conn, "2026-12-28T10:00:00+01:00", 3);
+        review(&conn, "2026-12-28T11:00:00+01:00", 3);
+        review(&conn, "2026-12-29T03:30:00+01:00", 3);
+        cards::log_lookup(&conn, Language::Zh, "我", "2026-12-30T10:00:00+01:00").unwrap();
+        let p = stats(&conn, Language::Zh, "2026-12-30T12:00:00+01:00").unwrap();
+        assert_eq!(p.daily_goal, 50);
+        assert_eq!(p.conversations, 0);
+        assert_eq!(p.days.len(), 30);
+        let day = |d: &Day| (d.date.clone(), d.reviews);
+        assert_eq!(day(&p.days[0]), ("2026-12-01".into(), 0));
+        assert_eq!(
+            p.days[27..].iter().map(day).collect::<Vec<_>>(),
+            [("2026-12-28".into(), 3), ("2026-12-29".into(), 0), ("2026-12-30".into(), 0)],
+        );
+    }
+}

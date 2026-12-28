@@ -252,7 +252,7 @@ pub fn ensure_starter(conn: &Connection, data: &LangData, language: Language) ->
 /// The Study day number of a `reviewed_at` column or parameter, as SQL: days since 1970-01-01 in
 /// local time, where each day ends at 4 am. `reviewed_at` holds local time, so its first 19
 /// characters are the local wall clock.
-fn study_day(col: &str) -> String {
+pub(crate) fn study_day(col: &str) -> String {
     format!("CAST(julianday(substr({col}, 1, 19), '-4 hours') - 2440587.5 AS INTEGER)")
 }
 
@@ -413,7 +413,7 @@ pub fn add_extras(conn: &Connection, language: Language, new_cards: u32, ahead: 
     Ok(())
 }
 
-fn day_of(conn: &Connection, at: &str) -> Result<i64> {
+pub(crate) fn day_of(conn: &Connection, at: &str) -> Result<i64> {
     Ok(conn.query_row(&format!("SELECT {}", study_day("?1")), [at], |r| r.get(0))?)
 }
 

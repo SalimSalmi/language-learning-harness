@@ -2,6 +2,7 @@ mod cards;
 mod db;
 mod error;
 mod langdata;
+mod progress;
 mod settings;
 
 use cards::{Item, ItemEdit, Queue};
@@ -72,6 +73,12 @@ fn rate_card(db: State<Db>, card_id: String, rating: u8) -> CmdResult<()> {
 #[tauri::command]
 fn add_extras(db: State<Db>, language: Language, new_cards: u32, ahead: u32) -> CmdResult<()> {
     with_db(&db, |c| cards::add_extras(c, language, new_cards, ahead, &cards::now(c)?))
+}
+
+/// The Progress screen's numbers, computed from the log when it opens.
+#[tauri::command]
+fn progress(db: State<Db>, language: Language) -> CmdResult<progress::Progress> {
+    with_db(&db, |c| progress::stats(c, language, &cards::now(c)?))
 }
 
 #[tauri::command]
@@ -167,6 +174,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         review_next,
         rate_card,
         add_extras,
+        progress,
         list_items,
         get_item,
         update_item,

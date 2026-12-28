@@ -17,6 +17,8 @@ export const commands = {
 	rateCard: (cardId: string, rating: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("rate_card", { cardId, rating }, options),
 	/** Today-only shortcuts from the "All done" screen. */
 	addExtras: (language: Language, newCards: number, ahead: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("add_extras", { language, newCards, ahead }, options),
+	/** The Progress screen's numbers, computed from the log when it opens. */
+	progress: (language: Language, options?: InvokeOptions) => __TAURI_INVOKE<Progress>("progress", { language }, options),
 	listItems: (language: Language, options?: InvokeOptions) => __TAURI_INVOKE<Item_Serialize[]>("list_items", { language }, options),
 	getItem: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Item_Serialize>("get_item", { id }, options),
 	updateItem: (id: string, edit: ItemEdit_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_item", { id, edit }, options),
@@ -65,6 +67,13 @@ export const tauriEvents = {
 };
 
 /* Types */
+export type Day = {
+	/**  The Study day's date, `YYYY-MM-DD`. */
+	date: string,
+	/**  Card ratings that day. */
+	reviews: number,
+};
+
 export type Direction = "recognition" | "production";
 
 export type Entry = Entry_Serialize | Entry_Deserialize;
@@ -211,6 +220,19 @@ export type Lookup_Serialize = {
 };
 
 export type Origin = "starter" | "dictionary" | "tutor" | "evaluator";
+
+export type Progress = {
+	streak: number,
+	longestStreak: number,
+	/**  Words whose Recognition card has FSRS stability of at least 21 days. */
+	knownWords: number,
+	/**  Conversations with at least one Learner message: 0 until phase 6. */
+	conversations: number,
+	/**  The last 30 Study days, ending today. */
+	days: Day[],
+	/**  Today's Daily goal, which marks the days that met it. */
+	dailyGoal: number,
+};
 
 /**  Where a dictionary entry came from. (Not "Source", which GLOSSARY.md reserves for the review log.) */
 export type Provenance = "cedict" | "wiktionary";

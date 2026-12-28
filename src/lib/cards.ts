@@ -39,3 +39,7 @@ export const useAddWord = () =>
 
 export const useTokens = (language: Language, text: string) =>
   useQuery({ queryKey: ["tokens", language, text], queryFn: () => commands.tokenise(language, text) });
+
+// Under cardsKey, so every rating refetches it.
+export const useProgress = (language: Language) =>
+  useQuery({ queryKey: [...cardsKey, "progress", language], queryFn: () => commands.progress(language) });
