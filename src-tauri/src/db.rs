@@ -9,6 +9,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_settings.sql"),
     include_str!("../migrations/0002_cards.sql"),
     include_str!("../migrations/0003_extras.sql"),
+    include_str!("../migrations/0004_daily_goal_log.sql"),
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

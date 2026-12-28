@@ -72,6 +72,8 @@ export type Day = {
 	date: string,
 	/**  Card ratings that day. */
 	reviews: number,
+	/**  The Daily goal in force that day. */
+	goal: number,
 };
 
 export type Direction = "recognition" | "production";
@@ -230,8 +232,6 @@ export type Progress = {
 	conversations: number,
 	/**  The last 30 Study days, ending today. */
 	days: Day[],
-	/**  Today's Daily goal, which marks the days that met it. */
-	dailyGoal: number,
 };
 
 /**  Where a dictionary entry came from. (Not "Source", which GLOSSARY.md reserves for the review log.) */

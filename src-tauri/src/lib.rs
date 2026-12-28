@@ -56,7 +56,7 @@ fn with_cards<T>(db: &State<Db>, data: &State<Data>, language: Language, f: impl
 
 #[tauri::command]
 fn set_daily_targets(db: State<Db>, language: Language, daily_goal: u32, new_card_limit: u32) -> CmdResult<()> {
-    with_db(&db, |c| settings::set_daily_targets(c, language, daily_goal, new_card_limit))
+    with_db(&db, |c| settings::set_daily_targets(c, language, daily_goal, new_card_limit, &cards::now(c)?))
 }
 
 #[tauri::command]

@@ -559,7 +559,7 @@ mod tests {
     #[test]
     fn new_cards_come_in_deck_order_up_to_the_new_card_limit() {
         let conn = with_starter();
-        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 3).unwrap();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 3, MON_9AM).unwrap();
         let shown = drain(&conn, MON_9AM, 3);
         assert_eq!(shown, [("我".into(), Direction::Recognition), ("你".into(), Direction::Recognition), ("银行".into(), Direction::Recognition)]);
         assert_eq!(next_card(&conn, Language::Zh, MON_9AM).unwrap().reviewed_today, 3);
@@ -568,10 +568,10 @@ mod tests {
     #[test]
     fn rating_one_card_holds_its_sibling_until_the_next_4am() {
         let conn = with_starter();
-        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1).unwrap();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1, MON_9AM).unwrap();
         assert_eq!(drain(&conn, MON_9AM, 3), [("我".into(), Direction::Recognition)]);
         // 3:59 the next morning is still Monday's Study day.
-        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 10).unwrap();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 10, MON_9AM).unwrap();
         let tue_359 = "2026-12-29T03:59:00+01:00";
         let first = next_card(&conn, Language::Zh, tue_359).unwrap().card.unwrap();
         assert_eq!((first.item.text.as_str(), first.direction), ("你", Direction::Recognition));
@@ -728,14 +728,14 @@ mod tests {
     #[test]
     fn a_card_rated_again_comes_back_the_same_day_until_rated_otherwise() {
         let conn = with_starter();
-        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 2).unwrap();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 2, MON_9AM).unwrap();
         let first = next_card(&conn, Language::Zh, MON_9AM).unwrap().card.unwrap();
         rate(&conn, &first.card_id, 1, MON_9AM).unwrap();
         // The other new Card first, then the one rated Again; Good lets it go.
         assert_eq!(drain(&conn, MON_9AM, 3), [("你".into(), Direction::Recognition), ("我".into(), Direction::Recognition)]);
         // Rated Again twice: back twice.
         let conn = with_starter();
-        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1).unwrap();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1, MON_9AM).unwrap();
         let mut shown = Vec::new();
         for rating in [1, 1, 3] {
             let c = next_card(&conn, Language::Zh, MON_9AM).unwrap().card.unwrap();
@@ -749,7 +749,7 @@ mod tests {
     #[test]
     fn extra_new_cards_apply_to_today_only() {
         let conn = with_starter();
-        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1).unwrap();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1, MON_9AM).unwrap();
         drain(&conn, MON_9AM, 3);
         let q = next_card(&conn, Language::Zh, MON_9AM).unwrap();
         assert_eq!((q.card, q.more_new), (None, 6), "three unseen Words, two Cards each");

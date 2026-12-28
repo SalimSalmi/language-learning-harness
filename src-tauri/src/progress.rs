@@ -18,8 +18,6 @@ pub struct Progress {
     pub conversations: u32,
     /// The last 30 Study days, ending today.
     pub days: Vec<Day>,
-    /// Today's Daily goal, which marks the days that met it.
-    pub daily_goal: u32,
 }
 
 #[derive(Serialize, Type, Clone, Debug, PartialEq)]
@@ -29,6 +27,8 @@ pub struct Day {
     pub date: String,
     /// Card ratings that day.
     pub reviews: u32,
+    /// The Daily goal in force that day.
+    pub goal: u32,
 }
 
 /// A Word is known once its Recognition card's FSRS stability reaches this many days.
@@ -69,16 +69,19 @@ pub fn stats(conn: &Connection, language: Language, now: &str) -> Result<Progres
     for d in today - 29..=today {
         let date = study_day_date(conn, d)?;
         let reviews = days.iter().find(|x| x.0 == d).map_or(0, |x| x.1);
-        chart.push(Day { date, reviews });
+        let goal = conn.query_row(
+            "SELECT daily_goal FROM daily_goal_log WHERE language = ?1 AND day <= ?2 ORDER BY day DESC LIMIT 1",
+            params![language.code(), d],
+            |r| r.get(0),
+        )?;
+        chart.push(Day { date, reviews, goal });
     }
-    let daily_goal = conn.query_row("SELECT daily_goal FROM language_settings WHERE language = ?1", [language.code()], |r| r.get(0))?;
     Ok(Progress {
         streak,
         longest_streak: runs.iter().map(|r| r.1).max().unwrap_or(0),
         known_words,
         conversations: 0,
         days: chart,
-        daily_goal,
     })
 }
 
@@ -125,7 +128,7 @@ mod tests {
     #[test]
     fn a_known_word_has_a_recognition_card_stable_for_21_days_and_isnt_suspended_or_deleted() {
         let conn = with_starter();
-        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1).unwrap();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1, "2026-12-28T09:00:00+01:00").unwrap();
         review(&conn, "2026-12-28T10:00:00+01:00", 4);
         let later = "2027-03-01T10:00:00+01:00";
         assert_eq!(stats(&conn, Language::Zh, later).unwrap().known_words, 0, "one Easy isn't 21 days stable");
@@ -150,7 +153,6 @@ mod tests {
         review(&conn, "2026-12-29T03:30:00+01:00", 3);
         cards::log_lookup(&conn, Language::Zh, "我", "2026-12-30T10:00:00+01:00").unwrap();
         let p = stats(&conn, Language::Zh, "2026-12-30T12:00:00+01:00").unwrap();
-        assert_eq!(p.daily_goal, 50);
         assert_eq!(p.conversations, 0);
         assert_eq!(p.days.len(), 30);
         let day = |d: &Day| (d.date.clone(), d.reviews);
@@ -159,5 +161,31 @@ mod tests {
             p.days[27..].iter().map(day).collect::<Vec<_>>(),
             [("2026-12-28".into(), 3), ("2026-12-29".into(), 0), ("2026-12-30".into(), 0)],
         );
+    }
+
+    #[test]
+    fn changing_the_daily_goal_leaves_the_days_before_it_alone() {
+        let conn = with_starter();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 1, 10, "2026-12-27T10:00:00+01:00").unwrap();
+        review(&conn, "2026-12-28T10:00:00+01:00", 3);
+        // Raised on Tuesday at 3:30 am, which is still Monday's Study day: Monday is judged against 2.
+        crate::settings::set_daily_targets(&conn, Language::Zh, 2, 10, "2026-12-29T03:30:00+01:00").unwrap();
+        review(&conn, "2026-12-29T10:00:00+01:00", 3);
+        review(&conn, "2026-12-29T11:00:00+01:00", 3);
+        review(&conn, "2026-12-30T10:00:00+01:00", 3);
+        crate::settings::set_daily_targets(&conn, Language::Zh, 5, 10, "2026-12-31T10:00:00+01:00").unwrap();
+        let p = stats(&conn, Language::Zh, "2026-12-31T12:00:00+01:00").unwrap();
+        let goals = |d: &Day| (d.date.clone(), d.reviews, d.goal);
+        assert_eq!(
+            p.days[25..].iter().map(goals).collect::<Vec<_>>(),
+            [
+                ("2026-12-27".into(), 0, 1),
+                ("2026-12-28".into(), 1, 2),
+                ("2026-12-29".into(), 2, 2),
+                ("2026-12-30".into(), 1, 2),
+                ("2026-12-31".into(), 0, 5),
+            ],
+        );
+        assert_eq!(p.days[0].goal, 50, "before the first change: the default");
     }
 }

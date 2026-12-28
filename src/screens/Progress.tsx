@@ -14,9 +14,9 @@ function Stats({ language, level }: { language: Language; level: string }) {
   const progress = useProgress(language);
   if (progress.isError) return <Empty>Couldn't load your progress: {String(progress.error)}</Empty>;
   if (!progress.data) return null;
-  const { streak, longestStreak, conversations, knownWords, days: chart, dailyGoal } = progress.data;
-  const max = Math.max(dailyGoal, ...chart.map((d) => d.reviews));
-  const met = chart.filter((d) => d.reviews >= dailyGoal).length;
+  const { streak, longestStreak, conversations, knownWords, days: chart } = progress.data;
+  const max = Math.max(1, ...chart.map((d) => d.reviews));
+  const met = chart.filter((d) => d.reviews >= d.goal).length;
 
   return (
     <>
@@ -31,22 +31,18 @@ function Stats({ language, level }: { language: Language; level: string }) {
 
       <div className="mt-4 flex justify-between text-xs text-muted-foreground">
         <span>Reviews, last 30 days</span>
-        <span>
-          Daily goal of {dailyGoal} met on {days(met)}
-        </span>
+        <span>Daily goal met on {days(met)}</span>
       </div>
       <div
         role="img"
-        aria-label={`Reviews per day over the last 30 days; the Daily goal of ${dailyGoal} was met on ${days(met)}.`}
-        className="relative flex h-32 items-end gap-0.5"
+        aria-label={`Reviews per day over the last 30 days; the Daily goal was met on ${days(met)}.`}
+        className="flex h-32 items-end gap-0.5"
       >
-        {/* The Daily goal line. */}
-        <div className="absolute inset-x-0 border-t border-dashed border-line" style={{ bottom: `${(dailyGoal / max) * 100}%` }} />
         {chart.map((d) => (
           <div
             key={d.date}
-            title={`${d.date}: ${d.reviews} ${d.reviews === 1 ? "review" : "reviews"}`}
-            className={`flex-1 rounded-t-sm ${d.reviews >= dailyGoal ? "bg-brand" : "bg-faint"}`}
+            title={`${d.date}: ${d.reviews} of ${d.goal}`}
+            className={`flex-1 rounded-t-sm ${d.reviews >= d.goal ? "bg-brand" : "bg-faint"}`}
             style={{ height: d.reviews ? `max(2px, ${(d.reviews / max) * 100}%)` : 0 }}
           />
         ))}

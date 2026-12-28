@@ -175,13 +175,19 @@ pub fn set_pinyin(conn: &Connection, language: Language, on: bool) -> Result<()>
     Ok(())
 }
 
-pub fn set_daily_targets(conn: &Connection, language: Language, daily_goal: u32, new_card_limit: u32) -> crate::error::Result<()> {
+/// A new Daily goal applies from the Study day of `at` on; days before it keep the goal they had.
+pub fn set_daily_targets(conn: &Connection, language: Language, daily_goal: u32, new_card_limit: u32, at: &str) -> crate::error::Result<()> {
     if daily_goal == 0 {
         return Err(crate::error::Error::Invalid("the Daily goal must be at least 1".into()));
     }
     conn.execute(
         "UPDATE language_settings SET daily_goal = ?1, new_card_limit = ?2 WHERE language = ?3",
         rusqlite::params![daily_goal, new_card_limit, language.code()],
+    )?;
+    conn.execute(
+        "INSERT INTO daily_goal_log (language, day, daily_goal) VALUES (?1, ?2, ?3)
+         ON CONFLICT DO UPDATE SET daily_goal = excluded.daily_goal",
+        rusqlite::params![language.code(), crate::cards::day_of(conn, at)?, daily_goal],
     )?;
     Ok(())
 }
@@ -215,7 +221,7 @@ mod tests {
             set_active_language(&conn, Language::Nl).unwrap();
             set_theme(&conn, Theme::Dark).unwrap();
             set_pinyin(&conn, Language::Zh, false).unwrap();
-            set_daily_targets(&conn, Language::Nl, 30, 5).unwrap();
+            set_daily_targets(&conn, Language::Nl, 30, 5, "2026-12-28T09:00:00+01:00").unwrap();
         }
         let s = get(&db::open(&path).unwrap()).unwrap();
         std::fs::remove_file(&path).unwrap();
