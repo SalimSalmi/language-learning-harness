@@ -24,6 +24,9 @@ jieba-rs = { version = "0.12.1", default-features = false }
 serde_json = "1.0.157"
 fsrs = "7"
 uuid = { version = "1.30.0", features = ["v7"] }
+genai = "~0.7.7"
+keyring = { version = "3", features = ["apple-native"] }
+futures-util = { version = "0.3", default-features = false }
 
 [profile.release]
 codegen-units = 1
