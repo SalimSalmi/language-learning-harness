@@ -211,4 +211,19 @@ mod tests {
         let met = |d: &Day| (d.date.clone(), d.reviews, d.met);
         assert_eq!(p.days[28..].iter().map(met).collect::<Vec<_>>(), [("2026-12-28".into(), 4, true), ("2026-12-29".into(), 1, false)]);
     }
+
+    #[test]
+    fn suspending_the_last_card_left_also_clears_the_days_queue() {
+        let conn = with_starter();
+        let mon = "2026-12-28T10:00:00+01:00";
+        for _ in 0..3 {
+            review(&conn, mon, 3);
+        }
+        let last = next_card(&conn, Language::Zh, mon).unwrap().card.unwrap();
+        cards::set_suspended(&conn, &last.item.id, true).unwrap();
+        // The Review screen refetches its queue and shows "All done".
+        assert_eq!(next_card(&conn, Language::Zh, mon).unwrap().card, None);
+        let p = stats(&conn, Language::Zh, mon).unwrap();
+        assert_eq!((p.days[29].reviews, p.days[29].met), (3, true));
+    }
 }
