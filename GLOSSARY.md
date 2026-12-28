@@ -89,7 +89,7 @@ How advanced the Learner is in one Target language, set by the Learner on that l
 _Avoid_: Difficulty, proficiency, grade
 
 **Known word**:
-A Word the Learner reliably recognises when reading it: its Recognition card has matured. Production, Sentences and Corrections don't count.
+A Word the Learner reliably recognises when reading it: its Recognition card has matured (FSRS stability of at least 21 days). Production, Sentences and Corrections don't count, nor do suspended or deleted Items.
 _Avoid_: Learned word, mastered word
 
 **Study day**:
@@ -97,10 +97,10 @@ A day on which the Learner rated at least one Card or sent at least one Conversa
 _Avoid_: Active day
 
 **Streak**:
-The run of consecutive Study days in one Target language, up to today.
+The run of consecutive Study days in one Target language, up to today. There are no freezes; a run that ended yesterday still counts until today's Study day ends.
 
 **Daily goal**:
-How many Card ratings the Learner aims for each day in one Target language. A goal, not a cap: due Cards past it are still shown, and missing it doesn't break the Streak.
+How many Card ratings the Learner aims for each day in one Target language. A goal, not a cap: due Cards past it are still shown, and missing it doesn't break the Streak. A day meets it when the Learner reaches it or clears that day's queue ("All done"), since the New card limit can leave too few Cards to reach it. Changing it never re-marks earlier days.
 _Avoid_: Daily target, quota
 
 **New card limit**:
