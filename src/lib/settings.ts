@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { commands, type Language, type Theme } from "@/bindings";
+import { cardsKey } from "@/lib/cards";
 
 const keys = { settings: ["settings"], languages: ["languages"] } as const;
 
@@ -26,6 +27,6 @@ export function useSetDailyTargets() {
   return useMutation({
     mutationFn: ({ language, dailyGoal, newCardLimit }: { language: Language; dailyGoal: number; newCardLimit: number }) =>
       commands.setDailyTargets(language, dailyGoal, newCardLimit),
-    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: keys.settings }), qc.invalidateQueries({ queryKey: ["cards"] })]),
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: keys.settings }), qc.invalidateQueries({ queryKey: cardsKey })]),
   });
 }

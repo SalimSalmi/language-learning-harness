@@ -3,7 +3,7 @@ import { commands, type ItemEdit_Deserialize as ItemEdit, type Language } from "
 import { useSettings } from "@/lib/settings";
 
 // Everything about Items, Cards and the queue lives under one key, so any change refetches it all.
-const all = ["cards"] as const;
+export const cardsKey = ["cards"] as const;
 
 /** The active Target language and its settings, once a Level has been picked. */
 export function useActive() {
@@ -13,16 +13,16 @@ export function useActive() {
 }
 
 export const useQueue = (language: Language) =>
-  useQuery({ queryKey: [...all, "queue", language], queryFn: () => commands.reviewNext(language) });
+  useQuery({ queryKey: [...cardsKey, "queue", language], queryFn: () => commands.reviewNext(language) });
 
 export const useItems = (language: Language) =>
-  useQuery({ queryKey: [...all, "items", language], queryFn: () => commands.listItems(language) });
+  useQuery({ queryKey: [...cardsKey, "items", language], queryFn: () => commands.listItems(language) });
 
-export const useItem = (id: string) => useQuery({ queryKey: [...all, "item", id], queryFn: () => commands.getItem(id) });
+export const useItem = (id: string) => useQuery({ queryKey: [...cardsKey, "item", id], queryFn: () => commands.getItem(id) });
 
 function useCardsMutation<T, R>(run: (arg: T) => Promise<R>) {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: run, onSuccess: () => qc.invalidateQueries({ queryKey: all }) });
+  return useMutation({ mutationFn: run, onSuccess: () => qc.invalidateQueries({ queryKey: cardsKey }) });
 }
 
 export const useRate = () => useCardsMutation(({ cardId, rating }: { cardId: string; rating: number }) => commands.rateCard(cardId, rating));

@@ -127,12 +127,15 @@ fn norm(kind: Kind, text: &str) -> String {
     }
 }
 
+/// A Word keeps its dedupe key, its dictionary headword, whatever the Learner edits its text to; a
+/// Sentence's key follows its edited text.
 pub fn update_item(conn: &Connection, id: &str, e: &ItemEdit) -> Result<()> {
     let kind = get_item(conn, id)?.kind;
-    let blank = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let non_blank = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let key = (kind != Kind::Word).then(|| norm(kind, &e.text));
     let res = conn.execute(
-        "UPDATE item SET text = ?2, reading = ?3, gender = ?4, gloss = ?5, note = ?6, norm = ?7 WHERE id = ?1",
-        params![id, e.text.trim(), blank(&e.reading), blank(&e.gender), e.gloss.trim(), e.note, norm(kind, &e.text)],
+        "UPDATE item SET text = ?2, reading = ?3, gender = ?4, gloss = ?5, note = ?6, norm = coalesce(?7, norm) WHERE id = ?1",
+        params![id, e.text.trim(), non_blank(&e.reading), non_blank(&e.gender), e.gloss.trim(), e.note, key],
     );
     match res {
         Err(rusqlite::Error::SqliteFailure(f, _)) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
@@ -154,18 +157,24 @@ pub fn delete_item(conn: &Connection, id: &str, at: &str) -> Result<()> {
     Ok(())
 }
 
+/// The Item of `kind` with dedupe key `key`, deleted or not.
+fn find_item(conn: &Connection, language: Language, kind: Kind, key: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT id FROM item WHERE language = ?1 AND kind = ?2 AND norm = ?3", params![language.code(), to_sql(kind), key], |r| r.get(0))
+        .optional()?)
+}
+
+fn restore(conn: &Connection, id: String) -> Result<String> {
+    conn.execute("UPDATE item SET deleted_at = NULL WHERE id = ?1", [&id])?;
+    Ok(id)
+}
+
 /// Add to cards from the dictionary: returns the existing Word for `headword` if there is one
 /// (restoring it if deleted), otherwise adds it from its most frequent dictionary entry.
 pub fn add_word(conn: &Connection, data: &LangData, language: Language, headword: &str) -> Result<String> {
-    let entry = data.lookup(headword.trim())?.into_iter().next();
-    let existing: Option<String> = conn
-        .query_row("SELECT id FROM item WHERE language = ?1 AND kind = 'word' AND norm = ?2", [language.code(), headword.trim()], |r| r.get(0))
-        .optional()?;
-    match (existing, entry) {
-        (Some(id), _) => {
-            conn.execute("UPDATE item SET deleted_at = NULL WHERE id = ?1", [&id])?;
-            Ok(id)
-        }
+    let key = norm(Kind::Word, headword);
+    match (find_item(conn, language, Kind::Word, &key)?, data.lookup(&key)?.into_iter().next()) {
+        (Some(id), _) => restore(conn, id),
         (None, Some(e)) => add_word_from_entry(conn, language, &e, Origin::Dictionary, None),
         (None, None) => Err(Error::Invalid(format!("“{headword}” isn't in the dictionary"))),
     }
@@ -178,12 +187,8 @@ pub fn add_word(conn: &Connection, data: &LangData, language: Language, headword
 pub fn add_sentence(conn: &Connection, language: Language, text: &str, english: &str, original: Option<&str>, origin: Origin) -> Result<String> {
     let kind = if original.is_some() { Kind::Correction } else { Kind::Sentence };
     let key = norm(kind, text);
-    let existing: Option<String> = conn
-        .query_row("SELECT id FROM item WHERE language = ?1 AND kind = ?2 AND norm = ?3", params![language.code(), to_sql(kind), key], |r| r.get(0))
-        .optional()?;
-    if let Some(id) = existing {
-        conn.execute("UPDATE item SET deleted_at = NULL WHERE id = ?1", [&id])?;
-        return Ok(id);
+    if let Some(id) = find_item(conn, language, kind, &key)? {
+        return restore(conn, id);
     }
     let id = new_id();
     conn.execute(
@@ -203,11 +208,8 @@ fn word_from_entry(e: &Entry, language: Language) -> (Option<String>, Option<Str
 /// Adds a Word for a dictionary entry. A headword the language already has a Word for is skipped
 /// (the deck can list one headword twice).
 fn add_word_from_entry(conn: &Connection, language: Language, e: &Entry, origin: Origin, deck_rank: Option<u32>) -> Result<String> {
-    let norm = e.headword.trim();
-    let existing: Option<String> = conn
-        .query_row("SELECT id FROM item WHERE language = ?1 AND kind = 'word' AND norm = ?2", [language.code(), norm], |r| r.get(0))
-        .optional()?;
-    if let Some(id) = existing {
+    let key = norm(Kind::Word, &e.headword);
+    if let Some(id) = find_item(conn, language, Kind::Word, &key)? {
         return Ok(id);
     }
     let (reading, gender, gloss) = word_from_entry(e, language);
@@ -215,7 +217,7 @@ fn add_word_from_entry(conn: &Connection, language: Language, e: &Entry, origin:
     conn.execute(
         "INSERT INTO item (id, language, kind, origin, text, reading, gender, gloss, entry_id, norm, deck_rank)
          VALUES (?1, ?2, 'word', ?3, ?4, ?5, ?6, ?7, ?8, ?4, ?9)",
-        params![id, language.code(), to_sql(origin), norm, reading, gender, gloss, e.id, deck_rank],
+        params![id, language.code(), to_sql(origin), key, reading, gender, gloss, e.id, deck_rank],
     )?;
     add_cards(conn, &id, Kind::Word)?;
     Ok(id)
@@ -400,6 +402,8 @@ pub fn rebuild_cache(conn: &Connection) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM card_state", [])?;
     let rows: Vec<(String, u8, String)> = tx
+        // UUIDv7 ids sort by creation time; reviewed_at doesn't, across UTC offsets.
+        // ponytail: one device's clock; merging logs from several devices would need a sync-safe order.
         .prepare("SELECT card_id, rating, reviewed_at FROM review_log WHERE source = 'review' ORDER BY id")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
@@ -586,8 +590,25 @@ mod tests {
         update_item(&conn, &wo.id, &edit).unwrap();
         let wo = get_item(&conn, &wo.id).unwrap();
         assert_eq!((wo.reading.as_deref(), wo.gloss.as_str(), wo.note.as_str()), (Some("wǒ"), "I; me", "first person"));
-        let clash = ItemEdit { text: "你".into(), ..edit };
-        assert!(update_item(&conn, &wo.id, &clash).is_err(), "two Words for one headword");
+    }
+
+    #[test]
+    fn editing_a_words_text_keeps_it_the_word_for_its_dictionary_headword() {
+        let conn = with_starter();
+        let bank = list_items(&conn, Language::Zh).unwrap().into_iter().find(|i| i.text == "银行").unwrap();
+        let edit = ItemEdit { text: "銀行".into(), reading: None, gender: None, gloss: "bank".into(), note: String::new() };
+        update_item(&conn, &bank.id, &edit).unwrap();
+        assert_eq!(add_word(&conn, &zh(), Language::Zh, "银行").unwrap(), bank.id);
+        assert_eq!(log_lookup(&conn, Language::Zh, "银行", MON_9AM).unwrap(), Some(bank.id));
+    }
+
+    #[test]
+    fn editing_a_sentence_into_another_one_is_refused() {
+        let conn = db::open_in_memory().unwrap();
+        add_sentence(&conn, Language::Nl, "Ik ben thuis.", "I'm home.", None, Origin::Tutor).unwrap();
+        let other = add_sentence(&conn, Language::Nl, "Ik ben moe.", "I'm tired.", None, Origin::Tutor).unwrap();
+        let clash = ItemEdit { text: "ik ben thuis".into(), reading: None, gender: None, gloss: "I'm home.".into(), note: String::new() };
+        assert!(update_item(&conn, &other, &clash).is_err());
     }
 
     #[test]

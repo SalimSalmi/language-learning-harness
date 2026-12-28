@@ -17,7 +17,7 @@ CREATE TABLE item (
   gloss TEXT NOT NULL,         -- Word: English gloss; Sentence and Correction: English translation
   original TEXT,               -- Correction: the Learner's attempt
   entry_id INTEGER,            -- Word: its dictionary entry in the language data file
-  norm TEXT NOT NULL,          -- dedupe key: the trimmed lemma, or the normalised sentence
+  norm TEXT NOT NULL,          -- dedupe key: a Word's dictionary headword (kept through edits), or the normalised sentence
   note TEXT NOT NULL DEFAULT '',
   deck_rank INTEGER,           -- starter deck order; new Cards come in this order, then by id
   suspended INTEGER NOT NULL DEFAULT 0 CHECK (suspended IN (0, 1)),

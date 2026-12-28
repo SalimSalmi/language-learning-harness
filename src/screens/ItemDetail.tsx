@@ -85,7 +85,7 @@ function Editor({ item }: { item: Item }) {
           <div className="text-sm text-muted-foreground line-through">{item.original}</div>
         </Row>
       )}
-      <Row label="Note">
+      <Row label="Learner note">
         <textarea className={field} rows={4} value={edit.note} onChange={set("note")} />
       </Row>
       <div className="flex items-center gap-2">
