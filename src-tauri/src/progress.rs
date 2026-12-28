@@ -1,9 +1,9 @@
 //! The Progress screen, computed from the review log on every open: no stored counters.
 
-use crate::cards::{day_of, study_day};
+use crate::cards::{day_of, study_day, study_day_date};
 use crate::error::Result;
 use crate::settings::Language;
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use serde::Serialize;
 use specta::Type;
 
@@ -30,6 +30,9 @@ pub struct Day {
     /// Card ratings that day.
     pub reviews: u32,
 }
+
+/// A Word is known once its Recognition card's FSRS stability reaches this many days.
+const KNOWN_STABILITY_DAYS: f64 = 21.0;
 
 /// Ratings per Study day in `language`, oldest first. Signals aren't ratings, so they never count.
 // Phase 6 adds Conversation messages to what makes a Study day.
@@ -58,14 +61,13 @@ pub fn stats(conn: &Connection, language: Language, now: &str) -> Result<Progres
     let known_words = conn.query_row(
         "SELECT count(*) FROM item i JOIN card c ON c.item_id = i.id AND c.direction = 'recognition'
          JOIN card_state s ON s.card_id = c.id
-         WHERE i.language = ?1 AND i.kind = 'word' AND NOT i.suspended AND i.deleted_at IS NULL AND s.stability >= 21",
-        [language.code()],
+         WHERE i.language = ?1 AND i.kind = 'word' AND NOT i.suspended AND i.deleted_at IS NULL AND s.stability >= ?2",
+        params![language.code(), KNOWN_STABILITY_DAYS],
         |r| r.get(0),
     )?;
     let mut chart = Vec::with_capacity(30);
     for d in today - 29..=today {
-        // Study day numbers count days since 1970-01-01; 2440587.5 is that date's Julian day.
-        let date = conn.query_row("SELECT date(?1 + 2440587.5)", [d], |r| r.get(0))?;
+        let date = study_day_date(conn, d)?;
         let reviews = days.iter().find(|x| x.0 == d).map_or(0, |x| x.1);
         chart.push(Day { date, reviews });
     }

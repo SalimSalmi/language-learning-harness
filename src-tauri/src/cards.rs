@@ -253,7 +253,15 @@ pub fn ensure_starter(conn: &Connection, data: &LangData, language: Language) ->
 /// local time, where each day ends at 4 am. `reviewed_at` holds local time, so its first 19
 /// characters are the local wall clock.
 pub(crate) fn study_day(col: &str) -> String {
-    format!("CAST(julianday(substr({col}, 1, 19), '-4 hours') - 2440587.5 AS INTEGER)")
+    format!("CAST(julianday(substr({col}, 1, 19), '-4 hours') - {EPOCH_JULIAN_DAY} AS INTEGER)")
+}
+
+/// 1970-01-01 as a Julian day: Study day 0.
+const EPOCH_JULIAN_DAY: f64 = 2440587.5;
+
+/// A Study day number's date, `YYYY-MM-DD`.
+pub(crate) fn study_day_date(conn: &Connection, day: i64) -> Result<String> {
+    Ok(conn.query_row("SELECT date(?1 + ?2)", params![day, EPOCH_JULIAN_DAY], |r| r.get(0))?)
 }
 
 /// Now, as a `reviewed_at`: local time with its UTC offset, e.g. `2026-12-28T09:15:00+01:00`.
