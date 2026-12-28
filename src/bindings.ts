@@ -74,6 +74,8 @@ export type Day = {
 	reviews: number,
 	/**  The Daily goal in force that day. */
 	goal: number,
+	/**  The goal was reached, or the day's queue was cleared ("All done"). */
+	met: boolean,
 };
 
 export type Direction = "recognition" | "production";

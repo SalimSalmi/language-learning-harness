@@ -29,6 +29,8 @@ pub struct Day {
     pub reviews: u32,
     /// The Daily goal in force that day.
     pub goal: u32,
+    /// The goal was reached, or the day's queue was cleared ("All done").
+    pub met: bool,
 }
 
 /// A Word is known once its Recognition card's FSRS stability reaches this many days.
@@ -74,7 +76,12 @@ pub fn stats(conn: &Connection, language: Language, now: &str) -> Result<Progres
             params![language.code(), d],
             |r| r.get(0),
         )?;
-        chart.push(Day { date, reviews, goal });
+        let cleared: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM queue_cleared WHERE language = ?1 AND day = ?2)",
+            params![language.code(), d],
+            |r| r.get(0),
+        )?;
+        chart.push(Day { date, reviews, goal, met: reviews >= goal || cleared });
     }
     Ok(Progress {
         streak,
@@ -187,5 +194,21 @@ mod tests {
             ],
         );
         assert_eq!(p.days[0].goal, 50, "before the first change: the default");
+    }
+
+    #[test]
+    fn clearing_the_days_queue_meets_the_daily_goal_even_below_it() {
+        let conn = with_starter();
+        // Monday: four new Cards, all rated, so the queue is cleared at 4 of 50.
+        let mon = "2026-12-28T10:00:00+01:00";
+        while next_card(&conn, Language::Zh, mon).unwrap().card.is_some() {
+            review(&conn, mon, 3);
+        }
+        // Tuesday: one rating, with Cards still left.
+        review(&conn, "2026-12-29T10:00:00+01:00", 3);
+        assert!(next_card(&conn, Language::Zh, "2026-12-29T10:00:00+01:00").unwrap().card.is_some());
+        let p = stats(&conn, Language::Zh, "2026-12-29T12:00:00+01:00").unwrap();
+        let met = |d: &Day| (d.date.clone(), d.reviews, d.met);
+        assert_eq!(p.days[28..].iter().map(met).collect::<Vec<_>>(), [("2026-12-28".into(), 4, true), ("2026-12-29".into(), 1, false)]);
     }
 }

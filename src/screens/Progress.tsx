@@ -16,7 +16,7 @@ function Stats({ language, level }: { language: Language; level: string }) {
   if (!progress.data) return null;
   const { streak, longestStreak, conversations, knownWords, days: chart } = progress.data;
   const max = Math.max(1, ...chart.map((d) => d.reviews));
-  const met = chart.filter((d) => d.reviews >= d.goal).length;
+  const met = chart.filter((d) => d.met).length;
 
   return (
     <>
@@ -42,7 +42,7 @@ function Stats({ language, level }: { language: Language; level: string }) {
           <div
             key={d.date}
             title={`${d.date}: ${d.reviews} of ${d.goal}`}
-            className={`flex-1 rounded-t-sm ${d.reviews >= d.goal ? "bg-brand" : "bg-faint"}`}
+            className={`flex-1 rounded-t-sm ${d.met ? "bg-brand" : "bg-faint"}`}
             style={{ height: d.reviews ? `max(2px, ${(d.reviews / max) * 100}%)` : 0 }}
           />
         ))}

@@ -426,6 +426,7 @@ pub(crate) fn day_of(conn: &Connection, at: &str) -> Result<i64> {
 }
 
 /// Rates a Card 1–4 (Again, Hard, Good, Easy): appends it to the log and updates the FSRS cache.
+/// A rating that empties the day's queue records the day as cleared, which meets the Daily goal.
 pub fn rate(conn: &Connection, card_id: &str, rating: u8, at: &str) -> Result<()> {
     if !(1..=4).contains(&rating) {
         return Err(Error::Invalid(format!("a rating is 1–4, not {rating}")));
@@ -436,6 +437,11 @@ pub fn rate(conn: &Connection, card_id: &str, rating: u8, at: &str) -> Result<()
         params![new_id(), card_id, at, rating],
     )?;
     schedule(&tx, card_id, rating, at)?;
+    let language: String =
+        tx.query_row("SELECT i.language FROM card c JOIN item i ON i.id = c.item_id WHERE c.id = ?1", [card_id], |r| r.get(0))?;
+    if next_card(&tx, Language::from_code(&language), at)?.card.is_none() {
+        tx.execute("INSERT OR IGNORE INTO queue_cleared (language, day) VALUES (?1, ?2)", params![language, day_of(&tx, at)?])?;
+    }
     tx.commit()?;
     Ok(())
 }

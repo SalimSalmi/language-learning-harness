@@ -100,7 +100,7 @@ _Avoid_: Active day
 The run of consecutive Study days in one Target language, up to today. There are no freezes; a run that ended yesterday still counts until today's Study day ends.
 
 **Daily goal**:
-How many Card ratings the Learner aims for each day in one Target language. A goal, not a cap: due Cards past it are still shown, and missing it doesn't break the Streak.
+How many Card ratings the Learner aims for each day in one Target language. A goal, not a cap: due Cards past it are still shown, and missing it doesn't break the Streak. A day meets it when the Learner reaches it or clears that day's queue ("All done"), since the New card limit can leave too few Cards to reach it. Changing it never re-marks earlier days.
 _Avoid_: Daily target, quota
 
 **New card limit**:
