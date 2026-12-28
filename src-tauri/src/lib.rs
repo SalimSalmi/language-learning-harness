@@ -1,21 +1,128 @@
+mod cards;
 mod db;
 mod error;
 mod langdata;
 mod settings;
 
+use cards::{Item, ItemEdit, Queue};
+use langdata::{Entry, LangData, Span};
 use rusqlite::Connection;
+use serde::Serialize;
 use settings::{Language, LanguageInfo, Settings, Theme};
+use specta::Type;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{Manager, State};
 
 // ponytail: one connection behind a global lock; a pool if commands ever contend.
 struct Db(Mutex<Connection>);
 
+/// The language data files, opened on first use. Lock order: Db, then Data.
+struct Data {
+    dir: PathBuf,
+    open: Mutex<HashMap<Language, LangData>>,
+}
+
 type CmdResult<T> = Result<T, String>;
 
 fn with_db<T>(db: &State<Db>, f: impl FnOnce(&Connection) -> error::Result<T>) -> CmdResult<T> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     f(&conn).map_err(|e| e.to_string())
+}
+
+fn with_data<T>(data: &State<Data>, language: Language, f: impl FnOnce(&LangData) -> error::Result<T>) -> CmdResult<T> {
+    let mut open = data.open.lock().map_err(|e| e.to_string())?;
+    if !open.contains_key(&language) {
+        let path = data.dir.join(format!("{}.sqlite", language.code()));
+        let d = LangData::open(&path, language)
+            .map_err(|e| format!("couldn't open the language data at {}: {e}. Build it with scripts/build_langdata.py.", path.display()))?;
+        open.insert(language, d);
+    }
+    f(&open[&language]).map_err(|e| e.to_string())
+}
+
+/// Opens the language's data and imports its starter deck if that hasn't happened yet.
+fn with_cards<T>(db: &State<Db>, data: &State<Data>, language: Language, f: impl FnOnce(&Connection, &LangData) -> error::Result<T>) -> CmdResult<T> {
+    with_db(db, |c| {
+        with_data(data, language, |d| {
+            cards::ensure_starter(c, d, language)?;
+            f(c, d)
+        })
+        .map_err(error::Error::Invalid)
+    })
+}
+
+#[tauri::command]
+fn set_daily_targets(db: State<Db>, language: Language, daily_goal: u32, new_card_limit: u32) -> CmdResult<()> {
+    with_db(&db, |c| settings::set_daily_targets(c, language, daily_goal, new_card_limit))
+}
+
+#[tauri::command]
+fn review_next(db: State<Db>, data: State<Data>, language: Language) -> CmdResult<Queue> {
+    with_cards(&db, &data, language, |c, _| cards::next_card(c, language, &cards::now(c)?))
+}
+
+#[tauri::command]
+fn rate_card(db: State<Db>, card_id: String, rating: u8) -> CmdResult<()> {
+    with_db(&db, |c| cards::rate(c, &card_id, rating, &cards::now(c)?))
+}
+
+/// Today-only shortcuts from the "All done" screen.
+#[tauri::command]
+fn add_extras(db: State<Db>, language: Language, new_cards: u32, ahead: u32) -> CmdResult<()> {
+    with_db(&db, |c| cards::add_extras(c, language, new_cards, ahead, &cards::now(c)?))
+}
+
+#[tauri::command]
+fn list_items(db: State<Db>, data: State<Data>, language: Language) -> CmdResult<Vec<Item>> {
+    with_cards(&db, &data, language, |c, _| cards::list_items(c, language))
+}
+
+#[tauri::command]
+fn get_item(db: State<Db>, id: String) -> CmdResult<Item> {
+    with_db(&db, |c| cards::get_item(c, &id))
+}
+
+#[tauri::command]
+fn update_item(db: State<Db>, id: String, edit: ItemEdit) -> CmdResult<()> {
+    with_db(&db, |c| cards::update_item(c, &id, &edit))
+}
+
+#[tauri::command]
+fn set_suspended(db: State<Db>, id: String, suspended: bool) -> CmdResult<()> {
+    with_db(&db, |c| cards::set_suspended(c, &id, suspended))
+}
+
+#[tauri::command]
+fn delete_item(db: State<Db>, id: String) -> CmdResult<()> {
+    with_db(&db, |c| cards::delete_item(c, &id, &cards::now(c)?))
+}
+
+#[tauri::command]
+fn add_word(db: State<Db>, data: State<Data>, language: Language, headword: String) -> CmdResult<String> {
+    with_cards(&db, &data, language, |c, d| cards::add_word(c, d, language, &headword))
+}
+
+#[tauri::command]
+fn tokenise(data: State<Data>, language: Language, text: String) -> CmdResult<Vec<Span>> {
+    with_data(&data, language, |d| Ok(d.tokenise(&text)?))
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+struct Lookup {
+    entries: Vec<Entry>,
+    /// The existing Word for this headword, if any.
+    word_id: Option<String>,
+}
+
+/// A click on a word: its dictionary entries. A click on an existing Word logs a signal.
+#[tauri::command]
+fn look_up(db: State<Db>, data: State<Data>, language: Language, headword: String) -> CmdResult<Lookup> {
+    let word_id = with_db(&db, |c| cards::log_lookup(c, language, &headword, &cards::now(c)?))?;
+    let entries = with_data(&data, language, |d| Ok(d.lookup(&headword)?))?;
+    Ok(Lookup { entries, word_id })
 }
 
 #[tauri::command]
@@ -56,6 +163,18 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         set_theme,
         set_level,
         set_pinyin,
+        set_daily_targets,
+        review_next,
+        rate_card,
+        add_extras,
+        list_items,
+        get_item,
+        update_item,
+        set_suspended,
+        delete_item,
+        add_word,
+        tokenise,
+        look_up,
     ])
 }
 
@@ -74,6 +193,13 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             app.manage(Db(Mutex::new(db::open(&dir.join("harness.db"))?)));
+            // Shipped next to the app as resources; in development, read where the build script puts them.
+            let data_dir = if cfg!(debug_assertions) {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data")
+            } else {
+                app.path().resource_dir()?.join("data")
+            };
+            app.manage(Data { dir: data_dir, open: Mutex::new(HashMap::new()) });
             Ok(())
         })
         .run(tauri::generate_context!())

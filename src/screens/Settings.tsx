@@ -10,7 +10,15 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { needsLevel } from "@/lib/level";
-import { useLanguages, useSetActiveLanguage, useSetLevel, useSetPinyin, useSetTheme, useSettings } from "@/lib/settings";
+import {
+  useLanguages,
+  useSetActiveLanguage,
+  useSetDailyTargets,
+  useSetLevel,
+  useSetPinyin,
+  useSetTheme,
+  useSettings,
+} from "@/lib/settings";
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -32,6 +40,29 @@ function Row({ label, htmlFor, children }: { label: string; htmlFor: string; chi
   );
 }
 
+/** A whole number, saved when the field loses focus. Invalid input snaps back to the saved value. */
+function NumberField({ id, value, min, onSave }: { id: string; value: number; min: number; onSave: (n: number) => void }) {
+  const [draft, setDraft] = useState(String(value));
+  const commit = () => {
+    const n = Number(draft);
+    if (Number.isInteger(n) && n >= min) {
+      if (n !== value) onSave(n);
+    } else setDraft(String(value));
+  };
+  return (
+    <input
+      id={id}
+      type="number"
+      min={min}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === "Enter" && commit()}
+      className="h-9 w-24 rounded-md border border-input bg-transparent px-3 text-right text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+    />
+  );
+}
+
 export function SettingsScreen() {
   const settings = useSettings().data;
   const languages = useLanguages().data;
@@ -39,6 +70,7 @@ export function SettingsScreen() {
   const setLevel = useSetLevel();
   const setPinyin = useSetPinyin();
   const setTheme = useSetTheme();
+  const setTargets = useSetDailyTargets();
   // A language picked before its first open: its Level is asked first, and the switch can be cancelled.
   const [switchTo, setSwitchTo] = useState<Language | null>(null);
   // No active language yet means the first-open prompt is up; there's nothing to configure behind it.
@@ -80,6 +112,27 @@ export function SettingsScreen() {
               />
             </Row>
           )}
+          <Row label="Daily goal (Card ratings)" htmlFor="daily-goal">
+            <NumberField
+              key={`goal-${info.language}`}
+              id="daily-goal"
+              value={active.dailyGoal}
+              min={1}
+              onSave={(dailyGoal) => setTargets.mutate({ language: info.language, dailyGoal, newCardLimit: active.newCardLimit })}
+            />
+          </Row>
+          <Row label="New card limit (per day)" htmlFor="new-card-limit">
+            <NumberField
+              key={`new-${info.language}`}
+              id="new-card-limit"
+              value={active.newCardLimit}
+              min={0}
+              onSave={(newCardLimit) =>
+                setTargets.mutate({ language: info.language, dailyGoal: active.dailyGoal, newCardLimit })
+              }
+            />
+          </Row>
+          {setTargets.error && <p className="text-sm text-destructive">{String(setTargets.error)}</p>}
         </Group>
 
         <Group title="App">

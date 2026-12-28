@@ -41,6 +41,10 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "resources": {
+      "data/zh.sqlite": "data/zh.sqlite",
+      "data/nl.sqlite": "data/nl.sqlite"
+    }
   }
 }

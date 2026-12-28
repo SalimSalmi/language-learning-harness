@@ -12,6 +12,20 @@ export const commands = {
 	setTheme: (theme: Theme, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_theme", { theme }, options),
 	setLevel: (language: Language, level: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_level", { language, level }, options),
 	setPinyin: (language: Language, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_pinyin", { language, on }, options),
+	setDailyTargets: (language: Language, dailyGoal: number, newCardLimit: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_daily_targets", { language, dailyGoal, newCardLimit }, options),
+	reviewNext: (language: Language, options?: InvokeOptions) => __TAURI_INVOKE<Queue_Serialize>("review_next", { language }, options),
+	rateCard: (cardId: string, rating: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("rate_card", { cardId, rating }, options),
+	/** Today-only shortcuts from the "All done" screen. */
+	addExtras: (language: Language, newCards: number, ahead: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("add_extras", { language, newCards, ahead }, options),
+	listItems: (language: Language, options?: InvokeOptions) => __TAURI_INVOKE<Item_Serialize[]>("list_items", { language }, options),
+	getItem: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Item_Serialize>("get_item", { id }, options),
+	updateItem: (id: string, edit: ItemEdit_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_item", { id, edit }, options),
+	setSuspended: (id: string, suspended: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_suspended", { id, suspended }, options),
+	deleteItem: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_item", { id }, options),
+	addWord: (language: Language, headword: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("add_word", { language, headword }, options),
+	tokenise: (language: Language, text: string, options?: InvokeOptions) => __TAURI_INVOKE<Span[]>("tokenise", { language, text }, options),
+	/** A click on a word: its dictionary entries. A click on an existing Word logs a signal. */
+	lookUp: (language: Language, headword: string, options?: InvokeOptions) => __TAURI_INVOKE<Lookup_Serialize>("look_up", { language, headword }, options),
 };
 
 /** Built-in Tauri events */
@@ -51,6 +65,103 @@ export const tauriEvents = {
 };
 
 /* Types */
+export type Direction = "recognition" | "production";
+
+export type Entry = Entry_Serialize | Entry_Deserialize;
+
+export type Entry_Deserialize = {
+	id: number,
+	/**  zh: simplified headword; nl: lemma. */
+	headword: string,
+	/**  zh: pinyin with tone marks; nl: IPA. */
+	reading?: string | null,
+	pos?: string | null,
+	/**  nl nouns: `de`, `het` or `de/het`. */
+	gender?: string | null,
+	glosses: string[],
+	/**  Labelled extras, e.g. `("traditional", "銀行")`, `("measure word", "个")`, `("plural", "huizen")`. */
+	extra: ([string, string])[],
+	provenance: Provenance,
+};
+
+export type Entry_Serialize = {
+	id: number,
+	/**  zh: simplified headword; nl: lemma. */
+	headword: string,
+	/**  zh: pinyin with tone marks; nl: IPA. */
+	reading: string | null,
+	pos: string | null,
+	/**  nl nouns: `de`, `het` or `de/het`. */
+	gender: string | null,
+	glosses: string[],
+	/**  Labelled extras, e.g. `("traditional", "銀行")`, `("measure word", "个")`, `("plural", "huizen")`. */
+	extra: ([string, string])[],
+	provenance: Provenance,
+};
+
+export type Item = Item_Serialize | Item_Deserialize;
+
+/**  The fields the Learner can edit on Item detail. `reading` and `gender` only apply to Words. */
+export type ItemEdit = ItemEdit_Serialize | ItemEdit_Deserialize;
+
+/**  The fields the Learner can edit on Item detail. `reading` and `gender` only apply to Words. */
+export type ItemEdit_Deserialize = {
+	text: string,
+	reading?: string | null,
+	gender?: string | null,
+	gloss: string,
+	note: string,
+};
+
+/**  The fields the Learner can edit on Item detail. `reading` and `gender` only apply to Words. */
+export type ItemEdit_Serialize = {
+	text: string,
+	reading: string | null,
+	gender: string | null,
+	gloss: string,
+	note: string,
+};
+
+export type Item_Deserialize = {
+	id: string,
+	language: Language,
+	kind: Kind,
+	origin: Origin,
+	/**  Word: hanzi or lemma. Sentence and Correction: the target text. */
+	text: string,
+	/**  Word, zh: pinyin with tone marks. */
+	reading?: string | null,
+	/**  Word, nl: `de` or `het`. */
+	gender?: string | null,
+	/**  Word: the English gloss. Sentence and Correction: the English translation. */
+	gloss: string,
+	/**  Correction: the Learner's original attempt. */
+	original?: string | null,
+	note: string,
+	suspended: boolean,
+};
+
+export type Item_Serialize = {
+	id: string,
+	language: Language,
+	kind: Kind,
+	origin: Origin,
+	/**  Word: hanzi or lemma. Sentence and Correction: the target text. */
+	text: string,
+	/**  Word, zh: pinyin with tone marks. */
+	reading: string | null,
+	/**  Word, nl: `de` or `het`. */
+	gender: string | null,
+	/**  Word: the English gloss. Sentence and Correction: the English translation. */
+	gloss: string,
+	/**  Correction: the Learner's original attempt. */
+	original: string | null,
+	note: string,
+	suspended: boolean,
+};
+
+export type Kind = "word" | "sentence" | "correction";
+
 export type Language = "zh" | "nl";
 
 /**  Fixed facts about a Target language that the frontend needs to render its settings. */
@@ -68,6 +179,10 @@ export type LanguageSettings_Deserialize = {
 	/**  `None` until the Learner first opens the language and picks one. */
 	level?: string | null,
 	pinyin: boolean,
+	/**  Card ratings per day: a goal, not a cap. */
+	dailyGoal: number,
+	/**  Cards shown for the first time per day. */
+	newCardLimit: number,
 };
 
 export type LanguageSettings_Serialize = {
@@ -75,6 +190,75 @@ export type LanguageSettings_Serialize = {
 	/**  `None` until the Learner first opens the language and picks one. */
 	level: string | null,
 	pinyin: boolean,
+	/**  Card ratings per day: a goal, not a cap. */
+	dailyGoal: number,
+	/**  Cards shown for the first time per day. */
+	newCardLimit: number,
+};
+
+export type Lookup = Lookup_Serialize | Lookup_Deserialize;
+
+export type Lookup_Deserialize = {
+	entries: Entry_Deserialize[],
+	/**  The existing Word for this headword, if any. */
+	wordId?: string | null,
+};
+
+export type Lookup_Serialize = {
+	entries: Entry_Serialize[],
+	/**  The existing Word for this headword, if any. */
+	wordId: string | null,
+};
+
+export type Origin = "starter" | "dictionary" | "tutor" | "evaluator";
+
+/**  Where a dictionary entry came from. (Not "Source", which GLOSSARY.md reserves for the review log.) */
+export type Provenance = "cedict" | "wiktionary";
+
+export type Queue = Queue_Serialize | Queue_Deserialize;
+
+export type Queue_Deserialize = {
+	/**  The next Card to review, or `None` when there's nothing left today. */
+	card?: ReviewCard_Deserialize | null,
+	/**  Card ratings so far this Study day, against the Daily goal. */
+	reviewedToday: number,
+	dailyGoal: number,
+	/**  What's left today, including `card`. */
+	due: number,
+	new: number,
+	/**  New Cards past today's New card limit, which `add_extras` can let in. */
+	moreNew: number,
+	/**  Cards not due yet that `add_extras` can bring forward. */
+	moreAhead: number,
+};
+
+export type Queue_Serialize = {
+	/**  The next Card to review, or `None` when there's nothing left today. */
+	card: ReviewCard_Serialize | null,
+	/**  Card ratings so far this Study day, against the Daily goal. */
+	reviewedToday: number,
+	dailyGoal: number,
+	/**  What's left today, including `card`. */
+	due: number,
+	new: number,
+	/**  New Cards past today's New card limit, which `add_extras` can let in. */
+	moreNew: number,
+	/**  Cards not due yet that `add_extras` can bring forward. */
+	moreAhead: number,
+};
+
+export type ReviewCard = ReviewCard_Serialize | ReviewCard_Deserialize;
+
+export type ReviewCard_Deserialize = {
+	cardId: string,
+	direction: Direction,
+	item: Item_Deserialize,
+};
+
+export type ReviewCard_Serialize = {
+	cardId: string,
+	direction: Direction,
+	item: Item_Serialize,
 };
 
 export type Settings = Settings_Serialize | Settings_Deserialize;
@@ -91,6 +275,15 @@ export type Settings_Serialize = {
 	activeLanguage: Language | null,
 	theme: Theme,
 	languages: LanguageSettings_Serialize[],
+};
+
+/**  A clickable token in a Target-language text. */
+export type Span = {
+	/**  UTF-16 offsets into the text, so the frontend can `slice` it directly. */
+	start: number,
+	end: number,
+	/**  Headwords to look up, best first. Empty when the dictionary has nothing for it. */
+	lemmas: string[],
 };
 
 export type Theme = "system" | "light" | "dark";

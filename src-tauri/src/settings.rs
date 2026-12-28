@@ -4,7 +4,7 @@ use rusqlite::{Connection, Result};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-#[derive(Serialize, Deserialize, Type, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Type, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
     Zh,
@@ -14,7 +14,7 @@ pub enum Language {
 impl Language {
     pub const ALL: [Language; 2] = [Language::Zh, Language::Nl];
 
-    fn code(self) -> &'static str {
+    pub fn code(self) -> &'static str {
         match self {
             Language::Zh => "zh",
             Language::Nl => "nl",
@@ -30,7 +30,7 @@ impl Language {
         }
     }
 
-    fn from_code(code: &str) -> Language {
+    pub fn from_code(code: &str) -> Language {
         match code {
             "nl" => Language::Nl,
             _ => Language::Zh,
@@ -96,6 +96,10 @@ pub struct LanguageSettings {
     /// `None` until the Learner first opens the language and picks one.
     pub level: Option<String>,
     pub pinyin: bool,
+    /// Card ratings per day: a goal, not a cap.
+    pub daily_goal: u32,
+    /// Cards shown for the first time per day.
+    pub new_card_limit: u32,
 }
 
 #[derive(Serialize, Type, Clone, Debug, PartialEq)]
@@ -117,9 +121,17 @@ pub fn get(conn: &Connection) -> Result<Settings> {
         .iter()
         .map(|&language| {
             conn.query_row(
-                "SELECT level, pinyin FROM language_settings WHERE language = ?1",
+                "SELECT level, pinyin, daily_goal, new_card_limit FROM language_settings WHERE language = ?1",
                 [language.code()],
-                |r| Ok(LanguageSettings { language, level: r.get(0)?, pinyin: r.get(1)? }),
+                |r| {
+                    Ok(LanguageSettings {
+                        language,
+                        level: r.get(0)?,
+                        pinyin: r.get(1)?,
+                        daily_goal: r.get(2)?,
+                        new_card_limit: r.get(3)?,
+                    })
+                },
             )
         })
         .collect::<Result<_>>()?;
@@ -163,6 +175,17 @@ pub fn set_pinyin(conn: &Connection, language: Language, on: bool) -> Result<()>
     Ok(())
 }
 
+pub fn set_daily_targets(conn: &Connection, language: Language, daily_goal: u32, new_card_limit: u32) -> crate::error::Result<()> {
+    if daily_goal == 0 {
+        return Err(crate::error::Error::Invalid("the Daily goal must be at least 1".into()));
+    }
+    conn.execute(
+        "UPDATE language_settings SET daily_goal = ?1, new_card_limit = ?2 WHERE language = ?3",
+        rusqlite::params![daily_goal, new_card_limit, language.code()],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +201,7 @@ mod tests {
         for l in &s.languages {
             assert_eq!(l.level, None, "{:?} should ask for its Level on first open", l.language);
             assert!(l.pinyin);
+            assert_eq!((l.daily_goal, l.new_card_limit), (50, 10));
         }
     }
 
@@ -191,6 +215,7 @@ mod tests {
             set_active_language(&conn, Language::Nl).unwrap();
             set_theme(&conn, Theme::Dark).unwrap();
             set_pinyin(&conn, Language::Zh, false).unwrap();
+            set_daily_targets(&conn, Language::Nl, 30, 5).unwrap();
         }
         let s = get(&db::open(&path).unwrap()).unwrap();
         std::fs::remove_file(&path).unwrap();
@@ -200,8 +225,8 @@ mod tests {
         assert_eq!(
             s.languages,
             vec![
-                LanguageSettings { language: Language::Zh, level: None, pinyin: false },
-                LanguageSettings { language: Language::Nl, level: Some("CEFR B1".into()), pinyin: true },
+                LanguageSettings { language: Language::Zh, level: None, pinyin: false, daily_goal: 50, new_card_limit: 10 },
+                LanguageSettings { language: Language::Nl, level: Some("CEFR B1".into()), pinyin: true, daily_goal: 30, new_card_limit: 5 },
             ]
         );
     }
