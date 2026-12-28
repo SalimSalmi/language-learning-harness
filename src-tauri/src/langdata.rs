@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use specta::Type;
 
-/// A clickable word in a Target-language text.
+/// A clickable token in a Target-language text.
 #[derive(Serialize, Type, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Span {
@@ -21,10 +21,10 @@ pub struct Span {
     pub lemmas: Vec<String>,
 }
 
-/// Where a dictionary entry came from.
+/// Where a dictionary entry came from. (Not "Source", which GLOSSARY.md reserves for the review log.)
 #[derive(Serialize, Type, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum Source {
+pub enum Provenance {
     Cedict,
     Wiktionary,
 }
@@ -43,7 +43,7 @@ pub struct Entry {
     pub glosses: Vec<String>,
     /// Labelled extras, e.g. `("traditional", "銀行")`, `("measure word", "个")`, `("plural", "huizen")`.
     pub extra: Vec<(String, String)>,
-    pub source: Source,
+    pub provenance: Provenance,
 }
 
 pub struct LangData {
@@ -80,7 +80,7 @@ impl LangData {
     /// Every entry for a headword (a span's lemma), most frequent first.
     pub fn lookup(&self, headword: &str) -> rusqlite::Result<Vec<Entry>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id, headword, reading, pos, gender, glosses, extra, source FROM entry
+            "SELECT id, headword, reading, pos, gender, glosses, extra, provenance FROM entry
              WHERE headword = ?1 ORDER BY freq DESC, id",
         )?;
         stmt.query_map([headword], |r| {
@@ -92,7 +92,11 @@ impl LangData {
                 gender: r.get(4)?,
                 glosses: json(5, r.get(5)?)?,
                 extra: json(6, r.get(6)?)?,
-                source: if r.get::<_, String>(7)? == "cedict" { Source::Cedict } else { Source::Wiktionary },
+                provenance: match r.get_ref(7)?.as_str()? {
+                    "cedict" => Provenance::Cedict,
+                    "wiktionary" => Provenance::Wiktionary,
+                    other => return Err(rusqlite::Error::InvalidColumnType(7, other.into(), rusqlite::types::Type::Text)),
+                },
             })
         })?
         .collect()
@@ -137,30 +141,30 @@ impl LangData {
     /// Split on letters, look each form up in the form table, then link a finite verb with its
     /// clause-final particle (`Ik belde hem op` → `opbellen`), keeping the plain lemma after it.
     fn tokenise_nl(&self, text: &str) -> rusqlite::Result<Vec<Span>> {
-        let words = dutch_words(text);
+        let tokens = dutch_tokens(text);
         let mut lemmas_of = self.conn.prepare_cached(
             "SELECT f.lemma FROM form f LEFT JOIN entry e ON e.headword = f.lemma
              WHERE f.form = ?1 GROUP BY f.lemma ORDER BY MAX(e.freq) DESC, f.lemma",
         )?;
-        let mut spans = Vec::with_capacity(words.len());
-        for w in &words {
-            let lemmas = lemmas_of.query_map([w.text.to_lowercase()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-            spans.push(Span { start: w.start, end: w.end, lemmas });
+        let mut spans = Vec::with_capacity(tokens.len());
+        for t in &tokens {
+            let lemmas = lemmas_of.query_map([t.text.to_lowercase()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            spans.push(Span { start: t.start, end: t.end, lemmas });
         }
 
         // ponytail: the particle must be the clause's last word; a clause-final infinitive or
         // participle after it ("… op te bellen") isn't handled yet.
         let mut separable = self.conn.prepare_cached("SELECT lemma FROM separable WHERE verb = ?1 AND particle = ?2")?;
-        for p in 0..words.len() {
-            if words.get(p + 1).is_some_and(|next| next.clause == words[p].clause) {
+        for particle_at in 0..tokens.len() {
+            if tokens.get(particle_at + 1).is_some_and(|next| next.clause == tokens[particle_at].clause) {
                 continue;
             }
-            let particle = words[p].text.to_lowercase();
-            for v in (0..p).rev().take_while(|&v| words[v].clause == words[p].clause) {
+            let particle = tokens[particle_at].text.to_lowercase();
+            for verb_at in (0..particle_at).rev().take_while(|&v| tokens[v].clause == tokens[particle_at].clause) {
                 let found: Vec<String> =
-                    separable.query_map([words[v].text.to_lowercase(), particle.clone()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                    separable.query_map([tokens[verb_at].text.to_lowercase(), particle.clone()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
                 for lemma in found.into_iter().rev() {
-                    for i in [v, p] {
+                    for i in [verb_at, particle_at] {
                         spans[i].lemmas.retain(|l| *l != lemma);
                         spans[i].lemmas.insert(0, lemma.clone());
                     }
@@ -175,7 +179,8 @@ fn json<T: serde::de::DeserializeOwned>(col: usize, s: String) -> rusqlite::Resu
     serde_json::from_str(&s).map_err(|e| rusqlite::Error::FromSqlConversionFailure(col, rusqlite::types::Type::Text, e.into()))
 }
 
-struct Word {
+/// A run of letters in a Dutch text (a surface token, not a Word Item).
+struct Token {
     start: usize,
     end: usize,
     text: String,
@@ -188,9 +193,9 @@ const CONJUNCTIONS: &[&str] = &[
 ];
 
 /// Runs of letters (keeping an inner `'` or `-`, as in *auto's*), with UTF-16 offsets and a clause number.
-fn dutch_words(text: &str) -> Vec<Word> {
+fn dutch_tokens(text: &str) -> Vec<Token> {
     let chars: Vec<char> = text.chars().collect();
-    let (mut words, mut clause, mut pos, mut i) = (Vec::new(), 0, 0, 0);
+    let (mut tokens, mut clause, mut pos, mut i) = (Vec::new(), 0, 0, 0);
     while i < chars.len() {
         if !chars[i].is_alphabetic() {
             if ".,;:!?".contains(chars[i]) {
@@ -211,10 +216,10 @@ fn dutch_words(text: &str) -> Vec<Word> {
             clause += 1;
         }
         let end = pos + text.encode_utf16().count();
-        words.push(Word { start: pos, end, text, clause });
+        tokens.push(Token { start: pos, end, text, clause });
         (pos, i) = (end, j);
     }
-    words
+    tokens
 }
 
 #[cfg(test)]
@@ -225,11 +230,11 @@ mod tests {
     fn fixture(language: Language, entries: &[(&str, &str)], forms: &[(&str, &str)], separable: &[(&str, &str, &str)]) -> LangData {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(include_str!("langdata.sql")).unwrap();
-        let source = if language == Language::Zh { "cedict" } else { "wiktionary" };
+        let provenance = if language == Language::Zh { "cedict" } else { "wiktionary" };
         for (headword, gloss) in entries {
             conn.execute(
-                "INSERT INTO entry (headword, glosses, extra, freq, source) VALUES (?1, json_array(?2), '[]', 1, ?3)",
-                (headword, gloss, source),
+                "INSERT INTO entry (headword, glosses, extra, freq, provenance) VALUES (?1, json_array(?2), '[]', 1, ?3)",
+                (headword, gloss, provenance),
             )
             .unwrap();
         }
@@ -242,7 +247,7 @@ mod tests {
         LangData::from_conn(conn, language).unwrap()
     }
 
-    fn words(text: &str, spans: &[Span]) -> Vec<(String, Vec<String>)> {
+    fn slices(text: &str, spans: &[Span]) -> Vec<(String, Vec<String>)> {
         let units: Vec<u16> = text.encode_utf16().collect();
         spans.iter().map(|s| (String::from_utf16(&units[s.start..s.end]).unwrap(), s.lemmas.clone())).collect()
     }
@@ -264,7 +269,7 @@ mod tests {
         let text = "Ik belde hem gisteren op.";
         let spans = nl().tokenise(text).unwrap();
         assert_eq!(
-            words(text, &spans),
+            slices(text, &spans),
             vec![
                 s("Ik", &["ik"]),
                 s("belde", &["opbellen", "bellen"]),
@@ -282,7 +287,7 @@ mod tests {
     #[test]
     fn a_preposition_that_isnt_clause_final_keeps_the_plain_verb() {
         let text = "Ik belde op zondag";
-        assert_eq!(words(text, &nl().tokenise(text).unwrap())[1], s("belde", &["bellen"]));
+        assert_eq!(slices(text, &nl().tokenise(text).unwrap())[1], s("belde", &["bellen"]));
     }
 
     #[test]
@@ -295,7 +300,7 @@ mod tests {
         );
         let text = "我在银行工作。";
         assert_eq!(
-            words(text, &zh.tokenise(text).unwrap()),
+            slices(text, &zh.tokenise(text).unwrap()),
             vec![s("我", &["我"]), s("在", &["在"]), s("银行", &["银行", "银", "行"]), s("工作", &["工作", "工", "作"])]
         );
     }
@@ -305,7 +310,7 @@ mod tests {
         // Neither 小明 nor 明 is a headword, so jieba's HMM keeps the run together.
         let zh = fixture(Language::Zh, &[("小", "small"), ("来", "to come")], &[], &[]);
         let text = "小明来";
-        assert_eq!(words(text, &zh.tokenise(text).unwrap()), vec![s("小明来", &["小", "来"])]);
+        assert_eq!(slices(text, &zh.tokenise(text).unwrap()), vec![s("小明来", &["小", "来"])]);
     }
 
     #[test]
@@ -313,8 +318,8 @@ mod tests {
         let zh = fixture(Language::Zh, &[("行", "to walk"), ("行", "row"), ("银行", "bank")], &[], &[]);
         let entries = zh.lookup("行").unwrap();
         assert_eq!(entries.iter().map(|e| e.glosses.clone()).collect::<Vec<_>>(), vec![vec!["to walk"], vec!["row"]]);
-        assert!(entries.iter().all(|e| e.headword == "行" && e.source == Source::Cedict));
-        assert_eq!(nl().lookup("opbellen").unwrap()[0].source, Source::Wiktionary);
+        assert!(entries.iter().all(|e| e.headword == "行" && e.provenance == Provenance::Cedict));
+        assert_eq!(nl().lookup("opbellen").unwrap()[0].provenance, Provenance::Wiktionary);
         assert!(zh.lookup("猫").unwrap().is_empty());
     }
 
@@ -325,14 +330,14 @@ mod tests {
         let data = |lang: &str, language| LangData::open(&std::path::Path::new("data").join(format!("{lang}.sqlite")), language).unwrap();
         let nl = data("nl", Language::Nl);
         let text = "Ik belde hem gisteren op.";
-        let spans = words(text, &nl.tokenise(text).unwrap());
+        let spans = slices(text, &nl.tokenise(text).unwrap());
         assert_eq!(spans[1].1[..2], ["opbellen", "bellen"]);
         assert_eq!(spans[4].1[0], "opbellen");
         assert_eq!(nl.lookup("huis").unwrap()[0].gender.as_deref(), Some("het"));
 
         let zh = data("zh", Language::Zh);
         let text = "我在银行工作。";
-        let spans = words(text, &zh.tokenise(text).unwrap());
+        let spans = slices(text, &zh.tokenise(text).unwrap());
         assert_eq!(spans.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>(), ["我", "在", "银行", "工作"]);
         assert!(spans.iter().all(|(w, l)| l[0] == *w), "{spans:?}");
         assert!(zh.lookup("银行").unwrap().iter().any(|e| e.reading.as_deref() == Some("yínháng")));

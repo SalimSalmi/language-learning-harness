@@ -126,10 +126,11 @@ def build_zh(db):
     by_reading = {}
     for simp, numbered, marked, glosses, extra in cedict_entries():
         cur = db.execute(
-            "INSERT INTO entry (headword, reading, glosses, extra, freq, source) VALUES (?, ?, ?, ?, ?, 'cedict')",
+            "INSERT INTO entry (headword, reading, glosses, extra, freq, provenance) VALUES (?, ?, ?, ?, ?, 'cedict')",
             (simp, marked, json.dumps(glosses, ensure_ascii=False), json.dumps(extra, ensure_ascii=False), freq(simp, "zh")),
         )
-        by_reading.setdefault((simp, numbered.lower()), cur.lastrowid)
+        # Case-sensitive: `ye3` is the adverb 也, `Ye3` the surname.
+        by_reading.setdefault((simp, numbered), cur.lastrowid)
 
     # Starter deck: HSK 3.0 bands 1-2, by band then frequency. Each word is matched to the
     # CC-CEDICT entry with its reading; HSK phrases CC-CEDICT lacks are left out.
@@ -139,7 +140,7 @@ def build_zh(db):
             if row["Level"] not in ("1", "2"):
                 continue
             ref = MEASURE.match(row["CEDICT"].split("/")[0])
-            entry = ref and by_reading.get((ref.group(1), ref.group(2).lower()))
+            entry = ref and by_reading.get((ref.group(1), ref.group(2)))
             if entry:
                 words.append((int(row["Level"]), -freq(ref.group(1), "zh"), entry))
     deck(db, [e for *_, e in sorted(words)])
@@ -147,6 +148,7 @@ def build_zh(db):
 
 # --- Dutch -------------------------------------------------------------------
 
+INFLECTION_GLOSS = re.compile(r"\b(?:indicative|subjunctive|imperative|participle) of (\w+)")
 FORM_META = {"table-tags", "inflection-template", "class", "romanization"}
 NOT_IN_DECK = {"name", "letter", "character", "symbol", "prefix", "suffix", "abbrev", "punct", "intj", "num"}
 
@@ -181,6 +183,8 @@ def build_nl(db):
                 # Inflections and alternative spellings point at their lemma instead of being one.
                 if s.get("form_of") or s.get("alt_of"):
                     forms.update((word.lower(), lemma["word"]) for lemma in s.get("form_of", []) + s.get("alt_of", []))
+                elif s.get("glosses") and (m := INFLECTION_GLOSS.search(s["glosses"][-1])):
+                    forms.add((word.lower(), m.group(1)))  # an inflection kaikki didn't tag form_of
                 elif s.get("glosses") and s["glosses"][-1] not in glosses:
                     glosses.append(s["glosses"][-1])
             if not glosses:
@@ -200,6 +204,7 @@ def build_nl(db):
                 [("plural", first_form(fs, ["plural"], ["diminutive"])), ("diminutive", first_form(fs, ["diminutive"], ["plural"]))]
                 if e["pos"] == "noun"
                 else [
+                    ("present", first_form(fs, ["present", "singular", "third-person"], ["subjunctive", "subordinate-clause", "archaic"])),
                     ("past", first_form(fs, ["past", "singular", "third-person"], ["subjunctive", "subordinate-clause"])),
                     ("past participle", first_form(fs, ["participle", "past"])),
                 ]
@@ -217,7 +222,7 @@ def build_nl(db):
     # ponytail: a lemma ranks by its own surface frequency, so a homograph form can win
     # (`kan` → the noun "jug" before `kunnen`); a POS-aware frequency list would fix it.
     db.executemany(
-        "INSERT INTO entry (headword, reading, pos, gender, glosses, extra, freq, source)"
+        "INSERT INTO entry (headword, reading, pos, gender, glosses, extra, freq, provenance)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, 'wiktionary')",
         [(*e, freq(e[0], "nl")) for e in entries],
     )
@@ -277,6 +282,7 @@ def test():
     assert pinyin("r5") == "r"
     assert MEASURE.findall("座[zuo4],個|个[ge4]") == [("座", "zuo4"), ("个", "ge4")]
     assert pinyin("lu:4") == "lǜ"
+    assert INFLECTION_GLOSS.search("second-person (u) singular present indicative of hebben; have").group(1) == "hebben"
     print("ok")
 
 

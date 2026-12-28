@@ -13,7 +13,7 @@ CREATE TABLE entry (
   glosses TEXT NOT NULL,        -- JSON array of English glosses
   extra TEXT NOT NULL,          -- JSON array of [label, value], e.g. ["plural", "huizen"]
   freq INTEGER NOT NULL,        -- wordfreq frequency of the headword, scaled to a count (>= 1)
-  source TEXT NOT NULL CHECK (source IN ('cedict', 'wiktionary'))
+  provenance TEXT NOT NULL CHECK (provenance IN ('cedict', 'wiktionary'))
 );
 CREATE INDEX entry_headword ON entry (headword);
 

@@ -14,6 +14,11 @@ const CREDITS: { name: string; url: string; text: string }[] = [
     text: "The Dutch dictionary and word forms, from English Wiktionary by its contributors, extracted with wiktextract (kaikki.org). Licensed under CC BY-SA 4.0.",
   },
   {
+    name: "HSK 3.0 word list",
+    url: "https://github.com/ivankra/hsk30",
+    text: "The Chinese starter deck's word set: the HSK 3.0 standard (GF0025-2021), transcribed by ivankra/hsk30 (MIT).",
+  },
+  {
     name: "wordfreq",
     url: "https://github.com/rspeer/wordfreq",
     text: "Word frequencies used to order the starter decks, by Robyn Speer. Data licensed under CC BY-SA 4.0.",
