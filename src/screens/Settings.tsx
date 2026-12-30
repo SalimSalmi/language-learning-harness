@@ -148,6 +148,8 @@ function ModelRow({ model, providers }: { model: AgentModel; providers: Provider
       .then(() => setTest((t) => t && { reply: t.reply, done: true }))
       .catch((e) => setTest((t) => t && { reply: "", error: String(e) }));
   };
+  // A Provider picked but no model id saved for it yet: Test would still call the saved model, so it waits.
+  const unsaved = provider !== chosen?.provider;
   const id = `model-${agent}`;
   const listId = `${id}-names`;
   return (
@@ -165,8 +167,10 @@ function ModelRow({ model, providers }: { model: AgentModel; providers: Provider
               setTest(null);
               setModel.mutate({ agent, model: null });
             } else {
+              // A model id belongs to its Provider: start empty, and keep the saved choice until a new id is entered.
               setProvider(v as Provider);
-              save(v as Provider, draft);
+              setDraft(v === chosen?.provider ? chosen.model : "");
+              setTest(null);
             }
           }}
         >
@@ -197,10 +201,13 @@ function ModelRow({ model, providers }: { model: AgentModel; providers: Provider
         <datalist id={listId}>
           {names.data?.map((n) => <option key={n} value={n} />)}
         </datalist>
-        <Button size="sm" variant="outline" disabled={!model.effective || (test !== null && !test.done && !test.error)} onClick={runTest}>
+        <Button size="sm" variant="outline" disabled={!model.effective || unsaved || (test !== null && !test.done && !test.error)} onClick={runTest}>
           Test
         </Button>
       </div>
+      {unsaved && provider && (
+        <p className="text-sm text-muted-foreground">Enter a {providerNames[provider]} model id to save it.</p>
+      )}
       {chosen && !model.effective && (
         <p className="text-sm text-destructive">{providerNames[chosen.provider]} isn't set up any more.</p>
       )}

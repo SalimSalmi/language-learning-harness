@@ -209,7 +209,7 @@ pub fn model_for(conn: &Connection, agent: Agent) -> Result<Option<ModelRef>> {
     Ok(setup(conn, m.provider)?.map(|_| m))
 }
 
-/// Everything one call needs, read from the DB and Keychain before any `await` (so no lock is held across it).
+/// Everything one call needs, read from the DB and then the Keychain before any `await`.
 #[derive(Debug)]
 pub struct CallTarget {
     /// Recorded with every result.
@@ -220,16 +220,16 @@ pub struct CallTarget {
     auth: AuthData,
 }
 
-/// The target for `agent`'s next call. `key` reads a cloud Provider's key from the Keychain.
-pub fn resolve(conn: &Connection, agent: Agent, key: impl FnOnce(Provider) -> Result<Option<String>>) -> Result<CallTarget> {
+/// The target for `agent`'s next call, still without its key: see [`CallTarget::with_key`].
+pub fn resolve(conn: &Connection, agent: Agent) -> Result<CallTarget> {
     let Some(model) = model_for(conn, agent)? else {
         return Err(Error::Invalid("Set up a model in Settings".into()));
     };
-    target(conn, model, key)
+    target(conn, model)
 }
 
-/// The target for a call to `model` on a set-up Provider.
-pub fn target(conn: &Connection, model: ModelRef, key: impl FnOnce(Provider) -> Result<Option<String>>) -> Result<CallTarget> {
+/// The target for a call to `model` on a set-up Provider, still without its key.
+pub fn target(conn: &Connection, model: ModelRef) -> Result<CallTarget> {
     let Some(base_url) = setup(conn, model.provider)? else {
         return Err(Error::Invalid(format!("{:?} isn't set up: set it up in Settings", model.provider)));
     };
@@ -241,9 +241,6 @@ pub fn target(conn: &Connection, model: ModelRef, key: impl FnOnce(Provider) -> 
             _ => CallTarget { kind: AdapterKind::OpenAI, endpoint, auth: AuthData::Key("lm-studio".into()), model },
         });
     }
-    let Some(k) = key(model.provider)? else {
-        return Err(Error::Invalid(format!("No {:?} key in the Keychain: add it again in Settings", model.provider)));
-    };
     let kind = match model.provider {
         // gpt-5 and later go to the Responses API, as genai routes them by name.
         Provider::OpenAi => AdapterKind::from_model(&model.model)
@@ -254,7 +251,22 @@ pub fn target(conn: &Connection, model: ModelRef, key: impl FnOnce(Provider) -> 
         Provider::Google => AdapterKind::Gemini,
         _ => AdapterKind::OpenRouter,
     };
-    Ok(CallTarget { kind, endpoint: None, auth: AuthData::Key(k), model })
+    Ok(CallTarget { kind, endpoint: None, auth: AuthData::None, model })
+}
+
+impl CallTarget {
+    /// Adds a cloud Provider's key, read by `key` from the Keychain. The Keychain may prompt, so call this
+    /// after releasing the DB lock. Local Providers need no key.
+    pub fn with_key(mut self, key: impl FnOnce(Provider) -> Result<Option<String>>) -> Result<CallTarget> {
+        if self.model.provider.is_local() {
+            return Ok(self);
+        }
+        let Some(k) = key(self.model.provider)? else {
+            return Err(Error::Invalid(format!("No {:?} key in the Keychain: add it again in Settings", self.model.provider)));
+        };
+        self.auth = AuthData::Key(k);
+        Ok(self)
+    }
 }
 
 const KEYCHAIN_SERVICE: &str = "language-learning-harness";
@@ -436,7 +448,7 @@ mod tests {
     #[test]
     fn with_no_model_a_call_asks_to_set_one_up_in_settings() {
         let conn = db::open_in_memory().unwrap();
-        let err = resolve(&conn, Agent::Partner, no_key).unwrap_err().to_string();
+        let err = resolve(&conn, Agent::Partner).unwrap_err().to_string();
         assert!(err.contains("Set up a model in Settings"), "{err}");
     }
 
@@ -446,13 +458,13 @@ mod tests {
         mark_key_set(&conn, Provider::Anthropic).unwrap();
         set_model(&conn, Agent::Default, Some(&m(Provider::Anthropic, "claude-haiku"))).unwrap();
 
-        let t = resolve(&conn, Agent::Coach, |p| Ok((p == Provider::Anthropic).then(|| "sk-ant".to_string()))).unwrap();
+        let t = resolve(&conn, Agent::Coach).unwrap().with_key(|p| Ok((p == Provider::Anthropic).then(|| "sk-ant".to_string()))).unwrap();
         assert_eq!(t.model, m(Provider::Anthropic, "claude-haiku"));
         assert_eq!(t.kind, AdapterKind::Anthropic);
         assert_eq!(t.endpoint, None, "genai's own endpoint");
         assert!(matches!(t.auth, AuthData::Key(ref k) if k == "sk-ant"));
 
-        let err = resolve(&conn, Agent::Coach, no_key).unwrap_err().to_string();
+        let err = resolve(&conn, Agent::Coach).unwrap().with_key(no_key).unwrap_err().to_string();
         assert!(err.contains("Settings"), "a key missing from the Keychain points to Settings: {err}");
     }
 
@@ -464,11 +476,11 @@ mod tests {
         set_model(&conn, Agent::Default, Some(&m(Provider::LmStudio, "qwen3-8b"))).unwrap();
         set_model(&conn, Agent::Tutor, Some(&m(Provider::Ollama, "gemma3"))).unwrap();
 
-        let lm = resolve(&conn, Agent::Partner, |_| panic!("local Providers have no key")).unwrap();
+        let lm = resolve(&conn, Agent::Partner).unwrap().with_key(|_| panic!("local Providers have no key")).unwrap();
         assert_eq!(lm.kind, AdapterKind::OpenAI, "LM Studio speaks the OpenAI protocol");
         assert_eq!(lm.endpoint.as_deref(), Some("http://mac-studio:1234/v1/"));
 
-        let ollama = resolve(&conn, Agent::Tutor, no_key).unwrap();
+        let ollama = resolve(&conn, Agent::Tutor).unwrap().with_key(no_key).unwrap();
         assert_eq!(ollama.kind, AdapterKind::Ollama);
         assert_eq!(ollama.endpoint.as_deref(), Some("http://localhost:11434/"));
         assert!(matches!(ollama.auth, AuthData::None));
@@ -490,7 +502,7 @@ mod tests {
         let conn = db::open_in_memory().unwrap();
         set_base_url(&conn, Provider::Ollama, "http://127.0.0.1:9").unwrap(); // nothing listens there
         set_model(&conn, Agent::Default, Some(&m(Provider::Ollama, "gemma3"))).unwrap();
-        let t = resolve(&conn, Agent::Default, no_key).unwrap();
+        let t = resolve(&conn, Agent::Default).unwrap().with_key(no_key).unwrap();
 
         let client = Client::new().unwrap();
         let mut chunks = 0;
