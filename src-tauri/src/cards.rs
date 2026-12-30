@@ -85,7 +85,7 @@ fn item_row_at(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Item> {
     })
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 

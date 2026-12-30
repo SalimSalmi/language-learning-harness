@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use genai::adapter::AdapterKind;
 use futures_util::StreamExt;
-use genai::chat::{ChatOptions, ChatRequest, ChatResponseFormat, ChatStreamEvent};
+use genai::chat::{ChatMessage, ChatOptions, ChatRequest, ChatResponseFormat, ChatStreamEvent, StreamEnd, ToolCall, ToolResponse};
 use genai::resolver::{AuthData, Endpoint};
 use genai::{Client, ModelIden, ServiceTarget};
 
@@ -38,7 +38,7 @@ impl Provider {
         }
     }
 
-    fn from_code(code: &str) -> Option<Provider> {
+    pub fn from_code(code: &str) -> Option<Provider> {
         Provider::ALL.into_iter().find(|p| p.code() == code)
     }
 
@@ -312,18 +312,67 @@ async fn service_target(client: &Client, t: &CallTarget) -> Result<ServiceTarget
 }
 
 /// Streams a reply, passing each text chunk to `on_chunk`, and returns the whole text.
-pub async fn stream(client: &Client, t: &CallTarget, req: ChatRequest, opts: ChatOptions, mut on_chunk: impl FnMut(&str)) -> Result<String> {
+pub async fn stream(client: &Client, t: &CallTarget, req: ChatRequest, opts: ChatOptions, on_chunk: impl FnMut(&str)) -> Result<String> {
+    Ok(stream_end(client, t, req, opts, on_chunk).await?.0)
+}
+
+/// Like [`stream`], and also returns the stream's end, which holds any tool calls when the options
+/// ask to capture them.
+pub async fn stream_end(
+    client: &Client,
+    t: &CallTarget,
+    req: ChatRequest,
+    opts: ChatOptions,
+    mut on_chunk: impl FnMut(&str),
+) -> Result<(String, StreamEnd)> {
     let opts = options_for(t.kind, opts);
     let res = client.exec_chat_stream(service_target(client, t).await?, req, Some(&opts)).await.map_err(call_error)?;
     let mut stream = res.stream;
     let mut text = String::new();
+    let mut end = StreamEnd::default();
     while let Some(event) = stream.next().await {
-        if let ChatStreamEvent::Chunk(c) = event.map_err(call_error)? {
-            on_chunk(&c.content);
-            text.push_str(&c.content);
+        match event.map_err(call_error)? {
+            ChatStreamEvent::Chunk(c) => {
+                on_chunk(&c.content);
+                text.push_str(&c.content);
+            }
+            ChatStreamEvent::End(e) => end = e,
+            _ => {}
         }
     }
-    Ok(text)
+    Ok((text, end))
+}
+
+/// One call, not streamed: returns its text.
+pub async fn chat(client: &Client, t: &CallTarget, req: ChatRequest, opts: ChatOptions) -> Result<String> {
+    let opts = options_for(t.kind, opts);
+    let res = client.exec_chat(service_target(client, t).await?, req, Some(&opts)).await.map_err(call_error)?;
+    Ok(res.first_text().unwrap_or_default().to_string())
+}
+
+/// Most rounds of tool calls an agent gets before its run counts as failed.
+const MAX_TOOL_ROUNDS: usize = 8;
+
+/// Calls the model until it answers without tool calls, running each call with `run_tool`. Returns the answer.
+pub async fn run_tools(
+    client: &Client,
+    t: &CallTarget,
+    mut req: ChatRequest,
+    opts: ChatOptions,
+    mut run_tool: impl FnMut(&ToolCall) -> String,
+) -> Result<String> {
+    let opts = options_for(t.kind, opts);
+    let st = service_target(client, t).await?;
+    for _ in 0..MAX_TOOL_ROUNDS {
+        let res = client.exec_chat(st.clone(), req.clone(), Some(&opts)).await.map_err(call_error)?;
+        let calls: Vec<ToolCall> = res.tool_calls().into_iter().cloned().collect();
+        if calls.is_empty() {
+            return Ok(res.first_text().unwrap_or_default().to_string());
+        }
+        let answers: Vec<ToolResponse> = calls.iter().map(|c| ToolResponse::from_tool_call(c, run_tool(c))).collect();
+        req = req.append_message(res.into_assistant_message_for_tool_use().expect("has tool calls")).append_message(ChatMessage::from(answers));
+    }
+    Err(Error::Invalid(format!("{} kept calling tools without answering", t.model.model)))
 }
 
 /// The Test button's one tiny call.
