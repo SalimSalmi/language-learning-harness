@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
+import { CallError, SettingsLink } from "@/components/CallError";
 import { ChevronRight, MessagesSquare, RefreshCw } from "lucide-react";
 import type { Language, Scenario } from "@/bindings";
 import { Empty, Page } from "@/components/Page";
@@ -8,7 +9,7 @@ import { useActive } from "@/lib/cards";
 import { useConversations, useMakeScenario, useStartConversation, useTopicSuggestions } from "@/lib/conversations";
 import { useHasModel } from "@/lib/llm";
 
-export const field =
+const field =
   "w-full rounded-md border border-input bg-transparent px-3 py-1.5 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50";
 
 export function Conversations() {
@@ -16,7 +17,7 @@ export function Conversations() {
   // Topic suggestions and Scenario setup use the Default model; the Partner and Coach may have their own.
   const has = [useHasModel("default"), useHasModel("partner"), useHasModel("coach")];
   const ready = has[0] === undefined ? undefined : has.every(Boolean);
-  const [draft, setDraft] = useState<{ topic: string; context: string; scenario: Scenario } | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
 
   let body: ReactNode = null;
   if (ready === false) {
@@ -36,21 +37,6 @@ export function Conversations() {
     );
   }
   return <Page title="Conversations">{body}</Page>;
-}
-
-export const SettingsLink = ({ children }: { children: ReactNode }) => (
-  <Link to="/settings" className="text-brand hover:underline">
-    {children}
-  </Link>
-);
-
-/** A failed call, shown where it happened, with the way to fix the model. Nothing falls back. */
-export function CallError({ error }: { error: unknown }) {
-  return (
-    <p className="text-sm text-destructive">
-      {String(error)} · <SettingsLink>Models in Settings</SettingsLink>
-    </p>
-  );
 }
 
 type Draft = { topic: string; context: string; scenario: Scenario };

@@ -29,6 +29,20 @@ pub enum Role {
     Feedback,
 }
 
+impl Role {
+    fn code(self) -> &'static str {
+        match self {
+            Role::Partner => "partner",
+            Role::Learner => "learner",
+            Role::Feedback => "feedback",
+        }
+    }
+
+    fn from_code(code: &str) -> Option<Role> {
+        [Role::Partner, Role::Learner, Role::Feedback].into_iter().find(|r| r.code() == code)
+    }
+}
+
 #[derive(Serialize, Type, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -68,7 +82,6 @@ pub struct Summary {
     pub started_at: String,
 }
 
-/// Starts a Conversation at the language's current Level.
 /// The Coach's answer, stored as a Feedback message.
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Feedback {
@@ -98,23 +111,17 @@ pub fn add_feedback(conn: &Connection, id: &str, feedback: &Feedback, model: &Mo
 }
 
 fn insert(conn: &Connection, id: &str, role: Role, text: &str, explanation: Option<&str>, model: Option<&ModelRef>, at: &str) -> Result<()> {
-    let role = match role {
-        Role::Partner => "partner",
-        Role::Learner => "learner",
-        Role::Feedback => "feedback",
-    };
     conn.execute(
         "INSERT INTO message (id, conversation_id, role, text, explanation, provider, model, sent_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![crate::cards::new_id(), id, role, text, explanation, model.map(|m| m.provider.code()), model.map(|m| &m.model), at],
+        params![crate::cards::new_id(), id, role.code(), text, explanation, model.map(|m| m.provider.code()), model.map(|m| &m.model), at],
     )?;
     Ok(())
 }
 
+/// Starts a Conversation at the language's current Level.
 pub fn start(conn: &Connection, language: Language, topic: &str, scenario: &Scenario, at: &str) -> Result<String> {
-    let level: Option<String> =
-        conn.query_row("SELECT level FROM language_settings WHERE language = ?1", [language.code()], |r| r.get(0))?;
-    let Some(level) = level else { return Err(Error::Invalid("pick a Level in Settings first".into())) };
+    let level = crate::settings::level(conn, language)?;
     let due = serde_json::to_string(&due_words(conn, language, at)?).expect("strings serialise");
     let id = crate::cards::new_id();
     conn.execute(
@@ -208,9 +215,41 @@ pub fn partner_request(c: &Conversation) -> ChatRequest {
             Role::Feedback => {}
         }
     }
-    ChatRequest::new(messages)
-        .with_system(system)
-        .with_tools([tool(CALL_COACH, "Ask the coach for feedback on the Learner's last message.", &[("reason", "why")])])
+    let req = ChatRequest::new(messages).with_system(system);
+    // Feedback whose nudge never came: ask for the nudge again rather than for a second Coach call.
+    if let Some(m) = c.messages.last().filter(|m| m.role == Role::Feedback) {
+        let answer = serde_json::json!({"corrected": m.text, "explanation_en": m.explanation});
+        return req.append_message(ChatMessage::user(format!(
+            "(The coach has already given the Learner this feedback: {answer}. Write only a short in-character nudge inviting them to try again.)"
+        )));
+    }
+    req.with_tools([tool(CALL_COACH, "Ask the coach for feedback on the Learner's last message.", &[("reason", "why")])])
+}
+
+/// The Partner's request after it called the Coach: its tool calls, each answered (Providers require it),
+/// the first `call_coach` with the Feedback.
+pub fn with_coach_answer(req: ChatRequest, end: &genai::chat::StreamEnd, feedback: &Feedback) -> ChatRequest {
+    use genai::chat::{ToolCall, ToolResponse};
+    let calls: Vec<ToolCall> = end.captured_tool_calls().unwrap_or_default().into_iter().cloned().collect();
+    let answer = serde_json::json!({"corrected": feedback.corrected, "explanation_en": feedback.explanation_en}).to_string();
+    let mut answered = false;
+    let responses: Vec<_> = calls
+        .iter()
+        .map(|c| {
+            let first = c.fn_name == CALL_COACH && !std::mem::replace(&mut answered, true);
+            ToolResponse::from_tool_call(c, if first { answer.clone() } else { "already answered".into() })
+        })
+        .collect();
+    let assistant = match &end.captured_content {
+        Some(content) => ChatMessage::assistant(content.clone()),
+        None => ChatMessage::from(calls),
+    };
+    req.append_message(assistant).append_message(ChatMessage::from(responses))
+}
+
+/// Whether the Partner's reply called the Coach.
+pub fn called_coach(end: &genai::chat::StreamEnd) -> bool {
+    end.captured_tool_calls().unwrap_or_default().iter().any(|c| c.fn_name == CALL_COACH)
 }
 
 /// The Coach's call, for the Learner's last message and the Partner message before it.
@@ -235,10 +274,9 @@ fn json_in<T: serde::de::DeserializeOwned>(raw: &str, who: &str) -> Result<T> {
 
 /// The Coach's answer.
 pub fn parse_feedback(raw: &str) -> Result<Feedback> {
-    let bad = || Error::Invalid(format!("the Coach didn't answer with the JSON it was asked for: {raw}"));
     let f: Feedback = json_in(raw, "the Coach")?;
     if f.corrected.trim().is_empty() || f.explanation_en.trim().is_empty() {
-        return Err(bad());
+        return Err(Error::Invalid(format!("the Coach left out its corrected text or explanation: {raw}")));
     }
     Ok(f)
 }
@@ -372,7 +410,7 @@ fn json_options(name: &str, schema: serde_json::Value, temperature: f64) -> Chat
         .with_response_format(ChatResponseFormat::JsonSpec(JsonSpec::new(name, schema)))
 }
 
-/// Hardcoded per agent and not exposed (spec §7): low for the Coach.
+/// Temperatures are hardcoded per agent and not exposed (spec §7), low for the Coach.
 pub fn partner_options() -> ChatOptions {
     ChatOptions::default().with_temperature(0.7).with_max_tokens(600).with_capture_tool_calls(true).with_capture_content(true)
 }
@@ -427,11 +465,9 @@ fn messages(conn: &Connection, id: &str) -> Result<Vec<Message>> {
     let mut stmt =
         conn.prepare("SELECT id, role, text, explanation, provider, model FROM message WHERE conversation_id = ?1 ORDER BY id")?;
     let rows = stmt.query_map([id], |r| {
-        let role = match r.get::<_, String>(1)?.as_str() {
-            "partner" => Role::Partner,
-            "learner" => Role::Learner,
-            _ => Role::Feedback,
-        };
+        let role: String = r.get(1)?;
+        let role = Role::from_code(&role)
+            .ok_or_else(|| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, format!("role {role}").into()))?;
         let provider: Option<String> = r.get(4)?;
         let model: Option<String> = r.get(5)?;
         Ok(Message {
@@ -660,5 +696,22 @@ mod tests {
         assert_eq!(msgs, serde_json::json!([{"index": 1, "role": "learner", "text": "Het brood ruikt."}]));
         assert!(call("get_messages", serde_json::json!({"start": "x"})).as_str().unwrap().starts_with("rejected:"));
         assert!(call("propose_word", serde_json::json!({"text": "brood"})).as_str().unwrap().starts_with("rejected:"));
+    }
+
+    #[test]
+    fn a_nudge_that_failed_is_retried_from_the_saved_feedback_without_calling_the_coach_again() {
+        let conn = db::open_in_memory().unwrap();
+        crate::settings::set_level(&conn, Language::Nl, "CEFR A2").unwrap();
+        let id = start(&conn, Language::Nl, "Bread", &bank(), AT).unwrap();
+        let m = ModelRef { provider: crate::llm::Provider::Ollama, model: "gemma3".into() };
+        add_partner(&conn, &id, "Pint u?", &m, AT).unwrap();
+        add_learner(&conn, &id, "Ik heb geld niet kaart.", AT).unwrap();
+        add_feedback(&conn, &id, &Feedback { corrected: "Ik heb geen kaart.".into(), explanation_en: "Use geen.".into() }, &m, AT).unwrap();
+
+        let req = partner_request(&get(&conn, &id).unwrap());
+        assert!(req.tools.is_none(), "no second Coach call");
+        let (role, last) = texts(&req).pop().unwrap();
+        assert_eq!(role, ChatRole::User);
+        assert!(last.contains("Ik heb geen kaart.") && last.contains("nudge"), "{last}");
     }
 }

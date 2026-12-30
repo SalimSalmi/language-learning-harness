@@ -6,7 +6,8 @@ import { Empty, Page } from "@/components/Page";
 import { WordText } from "@/components/WordText";
 import { Button } from "@/components/ui/button";
 import { useConversation, useTurn } from "@/lib/conversations";
-import { CallError } from "@/screens/Conversations";
+import { CallError } from "@/components/CallError";
+import { useLanguages } from "@/lib/settings";
 
 export function Conversation() {
   const { id } = useParams();
@@ -29,6 +30,7 @@ function Chat({ conv }: { conv: Conv }) {
   const [text, setText] = useState("");
   const end = useRef<HTMLDivElement>(null);
   const busy = streamed !== null;
+  const name = useLanguages().data?.find((l) => l.language === conv.language)?.name;
 
   const run = (message: string | null) => {
     const running = turn(message, (e) => {
@@ -95,7 +97,7 @@ function Chat({ conv }: { conv: Conv }) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && (e.preventDefault(), send())}
-          placeholder={`Reply in ${conv.language === "zh" ? "Chinese" : "Dutch"}, or ask for help in English`}
+          placeholder={`Reply in ${name ?? "the Target language"}, or ask for help in English`}
           className="w-full resize-none rounded-md border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
         />
         <Button size="icon" aria-label="Send" disabled={!text.trim() || busy || conv.awaitingPartner}>

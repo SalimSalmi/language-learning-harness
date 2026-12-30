@@ -205,17 +205,7 @@ fn get_conversation(db: State<Db>, id: String) -> CmdResult<Conversation> {
     with_db(&db, |c| conversation::get(c, &id))
 }
 
-/// The Level label prompts get; a language is opened only once it has one.
-fn level(c: &Connection, language: Language) -> error::Result<String> {
-    settings::get(c)?
-        .languages
-        .into_iter()
-        .find(|l| l.language == language)
-        .and_then(|l| l.level)
-        .ok_or_else(|| error::Error::Invalid("pick a Level in Settings first".into()))
-}
-
-/// Resolves `agent`'s model under the DB lock, then reads its key after it: the Keychain may prompt.
+/// Adds a call target's key, read after the DB lock is released: the Keychain may prompt.
 fn keyed(target: llm::CallTarget) -> CmdResult<llm::CallTarget> {
     target.with_key(llm::keychain_get).map_err(|e| e.to_string())
 }
@@ -225,7 +215,7 @@ fn keyed(target: llm::CallTarget) -> CmdResult<llm::CallTarget> {
 async fn suggest_topics(db: State<'_, Db>, client: State<'_, Llm>, language: Language) -> CmdResult<Vec<String>> {
     let (t, (req, opts)) = with_db(&db, |c| {
         let recent = conversation::recent_scenarios(c, language)?;
-        Ok((llm::resolve(c, Agent::Default)?, conversation::suggest_request(language, &level(c, language)?, &recent)))
+        Ok((llm::resolve(c, Agent::Default)?, conversation::suggest_request(language, &settings::level(c, language)?, &recent)))
     })?;
     let raw = llm::chat(&client.0, &keyed(t)?, req, opts).await.map_err(|e| e.to_string())?;
     conversation::parse_topics(&raw).map_err(|e| e.to_string())
@@ -238,7 +228,7 @@ async fn make_scenario(db: State<'_, Db>, client: State<'_, Llm>, language: Lang
         return Err("enter a topic".into());
     }
     let (t, (req, opts)) = with_db(&db, |c| {
-        Ok((llm::resolve(c, Agent::Default)?, conversation::scenario_request(language, &level(c, language)?, &topic, &context)))
+        Ok((llm::resolve(c, Agent::Default)?, conversation::scenario_request(language, &settings::level(c, language)?, &topic, &context)))
     })?;
     let raw = llm::chat(&client.0, &keyed(t)?, req, opts).await.map_err(|e| e.to_string())?;
     conversation::parse_scenario(&raw).map_err(|e| e.to_string())
@@ -291,8 +281,7 @@ async fn partner_turn(
     };
     let req = conversation::partner_request(&conv);
     let (mut reply, end) = llm::stream_end(&client.0, &partner, req.clone(), conversation::partner_options(), send).await.map_err(err)?;
-    let calls = end.captured_tool_calls().unwrap_or_default();
-    if calls.iter().any(|c| c.fn_name == conversation::CALL_COACH) {
+    if conversation::called_coach(&end) {
         let coach = keyed(coach)?;
         let raw = llm::run_tools(&client.0, &coach, conversation::coach_request(&conv), conversation::coach_options(), |call| {
             with_data(&data, conv.language, |d| Ok(conversation::coach_tool(d, &conv, &call.fn_name, &call.fn_arguments)))
@@ -303,21 +292,7 @@ async fn partner_turn(
         let feedback = conversation::parse_feedback(&raw).map_err(err)?;
         with_db(&db, |c| conversation::add_feedback(c, &id, &feedback, &coach.model, &cards::now(c)?))?;
         let _ = on_event.send(TurnEvent::Feedback);
-        // Every call gets an answer, as Providers require; the Coach's goes to the first `call_coach`.
-        let answer = serde_json::json!({"corrected": feedback.corrected, "explanation_en": feedback.explanation_en}).to_string();
-        let mut answered = false;
-        let responses: Vec<_> = calls
-            .iter()
-            .map(|c| {
-                let first = c.fn_name == conversation::CALL_COACH && !std::mem::replace(&mut answered, true);
-                genai::chat::ToolResponse::from_tool_call(c, if first { answer.clone() } else { "already answered".into() })
-            })
-            .collect();
-        let assistant = match &end.captured_content {
-            Some(content) => genai::chat::ChatMessage::assistant(content.clone()),
-            None => genai::chat::ChatMessage::from(calls.into_iter().cloned().collect::<Vec<_>>()),
-        };
-        let req = req.append_message(assistant).append_message(genai::chat::ChatMessage::from(responses));
+        let req = conversation::with_coach_answer(req, &end, &feedback);
         reply = llm::stream(&client.0, &partner, req, conversation::partner_options(), send).await.map_err(err)?;
     }
     if reply.trim().is_empty() {
