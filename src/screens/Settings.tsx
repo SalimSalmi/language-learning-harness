@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { ChevronRight } from "lucide-react";
-import type { Language, Theme } from "@/bindings";
+import type { AgentModel, Language, Provider, ProviderStatus, Theme } from "@/bindings";
+import { Button } from "@/components/ui/button";
 import { Page } from "@/components/Page";
 import { LanguageSelect } from "@/components/LanguageSelect";
 import { LevelDialog } from "@/components/LevelDialog";
@@ -19,6 +20,17 @@ import {
   useSetTheme,
   useSettings,
 } from "@/lib/settings";
+import {
+  agentNames,
+  providerNames,
+  testModel,
+  useLlmSettings,
+  useModelNames,
+  useRemoveProvider,
+  useSetModel,
+  useSetProviderKey,
+  useSetProviderUrl,
+} from "@/lib/llm";
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -60,6 +72,171 @@ function NumberField({ id, value, min, onSave }: { id: string; value: number; mi
       onKeyDown={(e) => e.key === "Enter" && commit()}
       className="h-9 w-24 rounded-md border border-input bg-transparent px-3 text-right text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
     />
+  );
+}
+
+const inputClass =
+  "h-9 min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50";
+
+/** A cloud Provider's key (write-only: it goes to the Keychain), or a local Provider's base URL. */
+function ProviderRow({ status }: { status: ProviderStatus }) {
+  const { provider, setUp, baseUrl } = status;
+  const local = baseUrl !== null;
+  const [draft, setDraft] = useState(baseUrl ?? "");
+  const setKey = useSetProviderKey();
+  const setUrl = useSetProviderUrl();
+  const remove = useRemoveProvider();
+  const save = () =>
+    local
+      ? setUrl.mutate({ provider, url: draft })
+      : setKey.mutate({ provider, key: draft }, { onSuccess: () => setDraft("") });
+  const error = setKey.error ?? setUrl.error ?? remove.error;
+  const id = `provider-${provider}`;
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex min-h-9 items-center gap-3">
+        <Label htmlFor={id} className="w-24 shrink-0 font-normal">
+          {providerNames[provider]}
+        </Label>
+        <input
+          id={id}
+          type={local ? "url" : "password"}
+          autoComplete="off"
+          placeholder={local ? "" : setUp ? "Key saved in the Keychain" : "API key"}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && draft.trim() && save()}
+          className={inputClass}
+        />
+        <Button size="sm" variant="outline" disabled={!draft.trim() || (local && setUp && draft === baseUrl)} onClick={save}>
+          {setUp ? "Save" : "Set up"}
+        </Button>
+        {setUp && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => remove.mutate(provider)}
+          >
+            Remove
+          </Button>
+        )}
+      </div>
+      {error && <p className="text-sm text-destructive">{String(error)}</p>}
+    </div>
+  );
+}
+
+const USE_DEFAULT = "use-default";
+
+/** One agent's model: a set-up Provider plus a free-text model id with fetched suggestions, and a Test button. */
+function ModelRow({ model, providers }: { model: AgentModel; providers: ProviderStatus[] }) {
+  const { agent, chosen } = model;
+  const [provider, setProvider] = useState<Provider | undefined>(chosen?.provider);
+  const [draft, setDraft] = useState(chosen?.model ?? "");
+  const [test, setTest] = useState<{ reply: string; done?: boolean; error?: string } | null>(null);
+  const names = useModelNames(provider);
+  const setModel = useSetModel();
+  const usable = providers.filter((p) => p.setUp).map((p) => p.provider);
+  const save = (p: Provider | undefined, m: string) => {
+    setTest(null);
+    if (p && m.trim() && (p !== chosen?.provider || m.trim() !== chosen?.model)) setModel.mutate({ agent, model: { provider: p, model: m } });
+  };
+  const runTest = () => {
+    setTest({ reply: "" });
+    // A test cleared by a save meanwhile stays cleared.
+    testModel(agent, (chunk) => setTest((t) => t && { reply: t.reply + chunk }))
+      .then(() => setTest((t) => t && { reply: t.reply, done: true }))
+      .catch((e) => setTest((t) => t && { reply: "", error: String(e) }));
+  };
+  const id = `model-${agent}`;
+  const listId = `${id}-names`;
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex min-h-9 items-center gap-3">
+        <Label htmlFor={id} className="w-24 shrink-0 font-normal">
+          {agentNames[agent]}
+        </Label>
+        <Select
+          value={provider ?? (agent === "default" ? "" : USE_DEFAULT)}
+          onValueChange={(v) => {
+            if (v === USE_DEFAULT) {
+              setProvider(undefined);
+              setDraft("");
+              setTest(null);
+              setModel.mutate({ agent, model: null });
+            } else {
+              setProvider(v as Provider);
+              save(v as Provider, draft);
+            }
+          }}
+        >
+          <SelectTrigger className="w-36">
+            <SelectValue placeholder="Provider" />
+          </SelectTrigger>
+          <SelectContent>
+            {agent !== "default" && <SelectItem value={USE_DEFAULT}>Use Default</SelectItem>}
+            {/* Keep a choice whose Provider was removed visible, so the Learner sees why it doesn't work. */}
+            {[...new Set([...usable, ...(chosen ? [chosen.provider] : [])])].map((p) => (
+              <SelectItem key={p} value={p}>
+                {providerNames[p]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <input
+          id={id}
+          list={listId}
+          placeholder={provider ? "Model id" : ""}
+          disabled={!provider}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => save(provider, draft)}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+          className={inputClass}
+        />
+        <datalist id={listId}>
+          {names.data?.map((n) => <option key={n} value={n} />)}
+        </datalist>
+        <Button size="sm" variant="outline" disabled={!model.effective || (test !== null && !test.done && !test.error)} onClick={runTest}>
+          Test
+        </Button>
+      </div>
+      {chosen && !model.effective && (
+        <p className="text-sm text-destructive">{providerNames[chosen.provider]} isn't set up any more.</p>
+      )}
+      {setModel.error && <p className="text-sm text-destructive">{String(setModel.error)}</p>}
+      {test?.error && <p className="text-sm break-words text-destructive">{test.error}</p>}
+      {test && !test.error && (
+        <p className="text-sm text-muted-foreground">
+          {test.done && <span className="font-medium text-green-600 dark:text-green-500">OK </span>}
+          {test.reply.trim() ? `"${test.reply.trim()}"` : test.done ? "" : "Calling…"}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ProvidersAndModels() {
+  const llm = useLlmSettings().data;
+  if (!llm) return null;
+  return (
+    <>
+      <Group title="Providers">
+        {llm.providers.map((p) => (
+          // Remounts when the saved state changes, so the field shows what's saved (a removed URL goes back to the default).
+          <ProviderRow key={`${p.provider}-${p.setUp}-${p.baseUrl}`} status={p} />
+        ))}
+        <p className="text-xs text-muted-foreground">Keys are kept in the macOS Keychain. Local Providers need only their URL.</p>
+      </Group>
+      <Group title="Models">
+        {llm.models.map((m) => (
+          <ModelRow key={`${m.agent}-${m.chosen?.provider}-${m.chosen?.model}`} model={m} providers={llm.providers} />
+        ))}
+        <p className="text-xs text-muted-foreground">
+          The Partner, Coach, Evaluator and Tutor use the Default model unless you pick one for them. Changes apply from the next call.
+        </p>
+      </Group>
+    </>
   );
 }
 
@@ -134,6 +311,8 @@ export function SettingsScreen() {
           </Row>
           {setTargets.error && <p className="text-sm text-destructive">{String(setTargets.error)}</p>}
         </Group>
+
+        <ProvidersAndModels />
 
         <Group title="App">
           <Row label="Theme" htmlFor="theme">

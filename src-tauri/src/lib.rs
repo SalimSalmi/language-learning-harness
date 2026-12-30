@@ -2,11 +2,13 @@ mod cards;
 mod db;
 mod error;
 mod langdata;
+mod llm;
 mod progress;
 mod settings;
 
 use cards::{Item, ItemEdit, Queue};
 use langdata::{Entry, LangData, Span};
+use llm::{Agent, LlmSettings, ModelRef, Provider};
 use rusqlite::Connection;
 use serde::Serialize;
 use settings::{Language, LanguageInfo, Settings, Theme};
@@ -14,6 +16,7 @@ use specta::Type;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use tauri::ipc::Channel;
 use tauri::{Manager, State};
 
 // ponytail: one connection behind a global lock; a pool if commands ever contend.
@@ -132,6 +135,62 @@ fn look_up(db: State<Db>, data: State<Data>, language: Language, headword: Strin
     Ok(Lookup { entries, word_id })
 }
 
+/// The one `genai` client; it holds no keys, each call brings its own.
+struct Llm(genai::Client);
+
+#[tauri::command]
+fn llm_settings(db: State<Db>) -> CmdResult<LlmSettings> {
+    with_db(&db, llm::settings)
+}
+
+/// Stores the key in the Keychain; it never comes back to JS. The Keychain may prompt, so it runs outside the DB lock.
+#[tauri::command]
+fn set_provider_key(db: State<Db>, provider: Provider, key: String) -> CmdResult<()> {
+    if provider.is_local() {
+        return Err(format!("{provider:?} runs locally and takes a URL, not a key"));
+    }
+    llm::keychain_set(provider, &key).map_err(|e| e.to_string())?;
+    with_db(&db, |c| llm::mark_key_set(c, provider))
+}
+
+#[tauri::command]
+fn set_provider_url(db: State<Db>, provider: Provider, url: String) -> CmdResult<()> {
+    with_db(&db, |c| llm::set_base_url(c, provider, &url))
+}
+
+#[tauri::command]
+fn remove_provider(db: State<Db>, provider: Provider) -> CmdResult<()> {
+    if !provider.is_local() {
+        llm::keychain_delete(provider).map_err(|e| e.to_string())?;
+    }
+    with_db(&db, |c| llm::remove_provider(c, provider))
+}
+
+/// `None` clears an agent's override, so it uses the Default model again.
+#[tauri::command]
+fn set_model(db: State<Db>, agent: Agent, model: Option<ModelRef>) -> CmdResult<()> {
+    with_db(&db, |c| llm::set_model(c, agent, model.as_ref()))
+}
+
+/// Suggestions for the model id field, fetched from the Provider.
+#[tauri::command]
+async fn list_models(db: State<'_, Db>, client: State<'_, Llm>, provider: Provider) -> CmdResult<Vec<String>> {
+    let t = with_db(&db, |c| llm::target(c, ModelRef { provider, model: String::new() }, llm::keychain_get))?;
+    llm::model_names(&client.0, &t).await.map_err(|e| e.to_string())
+}
+
+/// One tiny call with the agent's model, streamed over `on_chunk`. Returns the model it used.
+#[tauri::command]
+async fn test_model(db: State<'_, Db>, client: State<'_, Llm>, agent: Agent, on_chunk: Channel<String>) -> CmdResult<ModelRef> {
+    let t = with_db(&db, |c| llm::resolve(c, agent, llm::keychain_get))?;
+    llm::test(&client.0, &t, |chunk| {
+        let _ = on_chunk.send(chunk.to_string());
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(t.model)
+}
+
 #[tauri::command]
 fn languages() -> Vec<LanguageInfo> {
     settings::languages()
@@ -183,6 +242,13 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         add_word,
         tokenise,
         look_up,
+        llm_settings,
+        set_provider_key,
+        set_provider_url,
+        remove_provider,
+        set_model,
+        list_models,
+        test_model,
     ])
 }
 
@@ -208,6 +274,7 @@ pub fn run() {
                 app.path().resource_dir()?.join("data")
             };
             app.manage(Data { dir: data_dir, open: Mutex::new(HashMap::new()) });
+            app.manage(Llm(genai::Client::new()?));
             Ok(())
         })
         .run(tauri::generate_context!())
