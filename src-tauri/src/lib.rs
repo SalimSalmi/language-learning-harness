@@ -175,14 +175,16 @@ fn set_model(db: State<Db>, agent: Agent, model: Option<ModelRef>) -> CmdResult<
 /// Suggestions for the model id field, fetched from the Provider.
 #[tauri::command]
 async fn list_models(db: State<'_, Db>, client: State<'_, Llm>, provider: Provider) -> CmdResult<Vec<String>> {
-    let t = with_db(&db, |c| llm::target(c, ModelRef { provider, model: String::new() }, llm::keychain_get))?;
+    let t = with_db(&db, |c| llm::target(c, ModelRef { provider, model: String::new() }))?;
+    let t = t.with_key(llm::keychain_get).map_err(|e| e.to_string())?; // after the DB lock: the Keychain may prompt
     llm::model_names(&client.0, &t).await.map_err(|e| e.to_string())
 }
 
 /// One tiny call with the agent's model, streamed over `on_chunk`. Returns the model it used.
 #[tauri::command]
 async fn test_model(db: State<'_, Db>, client: State<'_, Llm>, agent: Agent, on_chunk: Channel<String>) -> CmdResult<ModelRef> {
-    let t = with_db(&db, |c| llm::resolve(c, agent, llm::keychain_get))?;
+    let t = with_db(&db, |c| llm::resolve(c, agent))?;
+    let t = t.with_key(llm::keychain_get).map_err(|e| e.to_string())?; // after the DB lock: the Keychain may prompt
     llm::test(&client.0, &t, |chunk| {
         let _ = on_chunk.send(chunk.to_string());
     })

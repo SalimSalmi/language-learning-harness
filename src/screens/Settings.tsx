@@ -165,8 +165,10 @@ function ModelRow({ model, providers }: { model: AgentModel; providers: Provider
               setTest(null);
               setModel.mutate({ agent, model: null });
             } else {
+              // A model id belongs to its Provider: start empty, and keep the saved choice until a new id is entered.
               setProvider(v as Provider);
-              save(v as Provider, draft);
+              setDraft(v === chosen?.provider ? chosen.model : "");
+              setTest(null);
             }
           }}
         >
