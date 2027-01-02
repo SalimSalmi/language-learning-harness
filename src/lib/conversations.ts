@@ -1,6 +1,7 @@
+import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
-import { commands, type Language, type Scenario, type TurnEvent } from "@/bindings";
+import { commands, events, type Language, type Scenario, type TurnEvent } from "@/bindings";
 import { cardsKey } from "@/lib/cards";
 
 const key = ["conversations"] as const;
@@ -57,4 +58,29 @@ export function useTurn(id: string) {
       await Promise.all([qc.invalidateQueries({ queryKey: key }), qc.invalidateQueries({ queryKey: [...cardsKey, "progress"] })]);
     }
   }
+}
+
+const proposalsKey = (id: string) => [...key, "proposals", id] as const;
+
+/** The Evaluator's Proposals and "not evaluated" turns, refetched whenever it finishes a turn of this Conversation. */
+export function useProposals(id: string) {
+  const qc = useQueryClient();
+  useEffect(() => {
+    const off = events.evaluated.listen((e) => {
+      if (e.payload.conversationId === id) qc.invalidateQueries({ queryKey: proposalsKey(id) });
+    });
+    return () => void off.then((f) => f());
+  }, [id, qc]);
+  return useQuery({ queryKey: proposalsKey(id), queryFn: () => commands.getProposals(id) });
+}
+
+/** Accept (creating the Item) or dismiss a Proposal. */
+export function useDecide(conversationId: string, language: Language) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, accept }: { id: string; accept: boolean }) =>
+      accept ? commands.acceptProposal(language, id) : commands.dismissProposal(id),
+    onSettled: () =>
+      Promise.all([qc.invalidateQueries({ queryKey: proposalsKey(conversationId) }), qc.invalidateQueries({ queryKey: cardsKey })]),
+  });
 }

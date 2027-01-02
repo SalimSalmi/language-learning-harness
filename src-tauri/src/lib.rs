@@ -2,6 +2,7 @@ mod cards;
 mod conversation;
 mod db;
 mod error;
+mod evaluator;
 mod langdata;
 mod llm;
 mod progress;
@@ -20,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::ipc::Channel;
 use tauri::{Manager, State};
+use tauri_specta::Event;
 
 // ponytail: one connection behind a global lock; a pool if commands ever contend.
 struct Db(Mutex<Connection>);
@@ -113,7 +115,7 @@ fn delete_item(db: State<Db>, id: String) -> CmdResult<()> {
 
 #[tauri::command]
 fn add_word(db: State<Db>, data: State<Data>, language: Language, headword: String) -> CmdResult<String> {
-    with_cards(&db, &data, language, |c, d| cards::add_word(c, d, language, &headword))
+    with_cards(&db, &data, language, |c, d| cards::add_word(c, d, language, &headword, cards::Origin::Dictionary))
 }
 
 #[tauri::command]
@@ -261,6 +263,7 @@ async fn partner_turn(
     client: State<'_, Llm>,
     id: String,
     text: Option<String>,
+    app: tauri::AppHandle,
     on_event: Channel<TurnEvent>,
 ) -> CmdResult<()> {
     let (conv, partner, coach) = with_db(&db, |c| {
@@ -298,7 +301,64 @@ async fn partner_turn(
     if reply.trim().is_empty() {
         return Err(format!("{} sent an empty reply", partner.model.model));
     }
-    with_db(&db, |c| conversation::add_partner(c, &id, &reply, &partner.model, &cards::now(c)?))
+    with_db(&db, |c| conversation::add_partner(c, &id, &reply, &partner.model, &cards::now(c)?))?;
+    // After the reply, so the Evaluator sees the turn's Feedback and never holds up the Partner.
+    tauri::async_runtime::spawn(evaluate_turn(app, id));
+    Ok(())
+}
+
+/// The Evaluator has finished a turn of this Conversation: its Proposals may have changed.
+#[derive(Serialize, serde::Deserialize, Clone, Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+struct Evaluated {
+    conversation_id: String,
+}
+
+/// Runs the Evaluator on the Conversation's latest Learner message, if it hasn't been judged, in the
+/// background. Each outcome is recorded; a turn that fails twice is marked "not evaluated".
+// ponytail: a turn whose run the app closed during is never judged; re-run on open if that matters.
+async fn evaluate_turn(app: tauri::AppHandle, id: String) {
+    let (db, data, client) = (app.state::<Db>(), app.state::<Data>(), app.state::<Llm>());
+    let found = with_db(&db, |c| {
+        let conv = conversation::get(c, &id)?;
+        let Some(message_id) = evaluator::to_evaluate(c, &conv)? else { return Ok(None) };
+        Ok(Some((llm::resolve(c, Agent::Evaluator), conv, message_id)))
+    });
+    let Ok(Some((target, conv, message_id))) = found else { return };
+    let mut model = None;
+    let outcome = async {
+        let t = target?.with_key(llm::keychain_get)?; // after the DB lock: the Keychain may prompt
+        model = Some(t.model.clone());
+        let caller = llm::Caller::new(&client.0, &t, evaluator::options()).await?;
+        let mut run = evaluator::Run::new(message_id.clone());
+        let tool = |call: &genai::chat::ToolCall| {
+            with_cards(&db, &data, conv.language, |c, d| {
+                Ok(evaluator::run_tool(c, d, &conv, &mut run, &call.fn_name, &call.fn_arguments, &cards::now(c)?))
+            })
+            .unwrap_or_else(|e| format!("rejected: {e}"))
+        };
+        evaluator::evaluate(|r| caller.call(r), &t.model.model, evaluator::request(&conv, &message_id)?, tool).await
+    }
+    .await;
+    let _ = with_db(&db, |c| evaluator::finish(c, &message_id, model.as_ref(), &outcome, &cards::now(c)?));
+    let _ = Evaluated { conversation_id: id }.emit(&app);
+}
+
+/// The Conversation's Proposals, newest first, and its turns marked "not evaluated".
+#[tauri::command]
+fn get_proposals(db: State<Db>, id: String) -> CmdResult<evaluator::Proposals> {
+    with_db(&db, |c| evaluator::proposals(c, &id))
+}
+
+/// Accepts a Proposal, creating its Item (Origin: evaluator). Returns the Item's id.
+#[tauri::command]
+fn accept_proposal(db: State<Db>, data: State<Data>, language: Language, id: String) -> CmdResult<String> {
+    with_cards(&db, &data, language, |c, d| evaluator::accept(c, d, &id))
+}
+
+#[tauri::command]
+fn dismiss_proposal(db: State<Db>, id: String) -> CmdResult<()> {
+    with_db(&db, |c| evaluator::dismiss(c, &id))
 }
 
 #[tauri::command]
@@ -365,7 +425,11 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         make_scenario,
         start_conversation,
         partner_turn,
+        get_proposals,
+        accept_proposal,
+        dismiss_proposal,
     ])
+    .events(tauri_specta::collect_events![Evaluated])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -379,7 +443,8 @@ pub fn run() {
 
     tauri::Builder::default()
         .invoke_handler(builder.invoke_handler())
-        .setup(|app| {
+        .setup(move |app| {
+            builder.mount_events(app).expect("events mount once");
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             app.manage(Db(Mutex::new(db::open(&dir.join("harness.db"))?)));

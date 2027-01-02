@@ -15,3 +15,9 @@ export function pieces(text: string, spans: Span[]): Piece[] {
   if (at < text.length) out.push({ text: text.slice(at) });
   return out;
 }
+
+/** `text` split around the first occurrence of `mistake`, or all of it as the mistake when it isn't found. */
+export function around(text: string, mistake: string): [string, string, string] {
+  const at = mistake ? text.indexOf(mistake) : -1;
+  return at < 0 ? ["", text, ""] : [text.slice(0, at), mistake, text.slice(at + mistake.length)];
+}

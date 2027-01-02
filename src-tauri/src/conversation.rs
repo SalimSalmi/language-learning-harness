@@ -144,7 +144,7 @@ pub fn start(conn: &Connection, language: Language, topic: &str, scenario: &Scen
 }
 
 /// The language's name as prompts give it.
-fn prompt_name(language: Language) -> &'static str {
+pub(crate) fn prompt_name(language: Language) -> &'static str {
     match language {
         Language::Zh => "Simplified Chinese",
         Language::Nl => "Dutch",
@@ -404,7 +404,7 @@ pub fn parse_scenario(raw: &str) -> Result<Scenario> {
 }
 
 /// Thinking models count their hidden reasoning toward this cap, so it is far above what any reply needs.
-const MAX_TOKENS: u32 = 4096; // older models cap their output at 4096
+pub(crate) const MAX_TOKENS: u32 = 4096; // older models cap their output at 4096
 
 fn json_options(name: &str, schema: serde_json::Value, temperature: f64) -> ChatOptions {
     ChatOptions::default()

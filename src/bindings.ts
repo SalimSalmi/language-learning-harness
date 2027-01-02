@@ -53,6 +53,16 @@ export const commands = {
 	 * falls back.
 	 */
 	partnerTurn: (id: string, text: string | null, onEvent: Channel<TurnEvent>, options?: InvokeOptions) => __TAURI_INVOKE<null>("partner_turn", { id, text, onEvent }, options),
+	/** The Conversation's Proposals, newest first, and its turns marked "not evaluated". */
+	getProposals: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Proposals_Serialize>("get_proposals", { id }, options),
+	/** Accepts a Proposal, creating its Item (Origin: evaluator). Returns the Item's id. */
+	acceptProposal: (language: Language, id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("accept_proposal", { language, id }, options),
+	dismissProposal: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_proposal", { id }, options),
+};
+
+/** Events */
+export const events = {
+	evaluated: makeEvent<Evaluated, Evaluated>("evaluated"),
 };
 
 /** Built-in Tauri events */
@@ -195,6 +205,11 @@ export type Entry_Serialize = {
 	/**  Labelled extras, e.g. `("traditional", "銀行")`, `("measure word", "个")`, `("plural", "huizen")`. */
 	extra: ([string, string])[],
 	provenance: Provenance,
+};
+
+/**  The Evaluator has finished a turn of this Conversation: its Proposals may have changed. */
+export type Evaluated = {
+	conversationId: string,
 };
 
 export type Item = Item_Serialize | Item_Deserialize;
@@ -359,6 +374,61 @@ export type Progress = {
 	conversations: number,
 	/**  The last 30 Study days, ending today. */
 	days: Day[],
+};
+
+export type Proposal = Proposal_Serialize | Proposal_Deserialize;
+
+export type ProposalStatus = "pending" | "accepted" | "dismissed";
+
+export type Proposal_Deserialize = {
+	id: string,
+	/**  The Learner message it was judged from. */
+	messageId: string,
+	kind: Kind,
+	/**  Word: its headword. Sentence and Correction: the target text. */
+	text: string,
+	/**  Word: its gloss. Sentence and Correction: the English translation. */
+	english: string,
+	/**  Correction: the Learner's mistake, as they wrote it. */
+	original?: string | null,
+	status: ProposalStatus,
+	/**  The Item it became, once accepted. */
+	itemId?: string | null,
+};
+
+export type Proposal_Serialize = {
+	id: string,
+	/**  The Learner message it was judged from. */
+	messageId: string,
+	kind: Kind,
+	/**  Word: its headword. Sentence and Correction: the target text. */
+	text: string,
+	/**  Word: its gloss. Sentence and Correction: the English translation. */
+	english: string,
+	/**  Correction: the Learner's mistake, as they wrote it. */
+	original: string | null,
+	status: ProposalStatus,
+	/**  The Item it became, once accepted. */
+	itemId: string | null,
+};
+
+/**  What the Evaluator has made of a Conversation so far. */
+export type Proposals = Proposals_Serialize | Proposals_Deserialize;
+
+/**  What the Evaluator has made of a Conversation so far. */
+export type Proposals_Deserialize = {
+	/**  Newest first. */
+	proposals: Proposal_Deserialize[],
+	/**  Learner messages whose run failed twice. */
+	notEvaluated: string[],
+};
+
+/**  What the Evaluator has made of a Conversation so far. */
+export type Proposals_Serialize = {
+	/**  Newest first. */
+	proposals: Proposal_Serialize[],
+	/**  Learner messages whose run failed twice. */
+	notEvaluated: string[],
 };
 
 /**  Where a dictionary entry came from. (Not "Source", which GLOSSARY.md reserves for the review log.) */
