@@ -44,8 +44,14 @@ Free text on an Item, shared by both of its Cards. Written by the Learner, or ad
 _Avoid_: Note (alone), annotation
 
 **Origin**:
-Where an Item came from: starter deck, dictionary, tutor, or evaluator.
+Where an Item came from: the Starter deck, or the Backlog's dictionary, tutor or evaluator. A Starter deck Word clicked before it was drawn is a dictionary Item.
 _Avoid_: Source (reserved for review-log sources)
+
+**Backlog**:
+New Items the Learner or an agent added, not yet shown. Served before the Starter deck.
+
+**Starter deck**:
+The fallback list of frequent Words, drawn one at a time when the Backlog is empty.
 
 **Suspended**:
 An Item the Learner has paused. None of its Cards come due until it's resumed.

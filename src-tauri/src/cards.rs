@@ -233,18 +233,59 @@ fn add_cards(conn: &Connection, item_id: &str, kind: Kind) -> Result<()> {
     Ok(())
 }
 
-/// Imports the language's starter deck as Words, once: deleting starter Items never brings them back.
-pub fn ensure_starter(conn: &Connection, data: &LangData, language: Language) -> Result<()> {
-    let done: bool =
-        conn.query_row("SELECT starter_imported FROM language_settings WHERE language = ?1", [language.code()], |r| r.get(0))?;
-    if done {
+/// The Starter deck entries not drawn yet, in deck order, with their deck rank. A headword that has
+/// a Word already, deleted or not and whatever its Origin, counts as drawn: deleting a Word never
+/// brings it back.
+// ponytail: reads the whole deck on every call (a few thousand rows); cache it in LangData if Review feels slow.
+fn undrawn(conn: &Connection, data: &LangData, language: Language) -> Result<Vec<(u32, Entry)>> {
+    let mut words: std::collections::HashSet<String> = conn
+        .prepare("SELECT norm FROM item WHERE language = ?1 AND kind = 'word'")?
+        .query_map([language.code()], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    // `insert` also skips a headword the deck lists twice.
+    Ok(data
+        .starter_deck()?
+        .into_iter()
+        .enumerate()
+        .filter(|(_, e)| words.insert(norm(Kind::Word, &e.headword)))
+        .map(|(i, e)| (i as u32 + 1, e))
+        .collect())
+}
+
+/// Before the Starter deck was drawn lazily, it was imported whole (`starter_to_prune` marks those
+/// languages). Once per language, this drops the imported Words the Learner never touched: no log
+/// rows, not suspended or deleted, no Learner note, and still as their dictionary entry has them.
+/// They come back as draws in deck order; the rest stay.
+pub fn prune_starter(conn: &Connection, data: &LangData, language: Language) -> Result<()> {
+    let lang = language.code();
+    let to_prune: bool = conn.query_row("SELECT starter_to_prune FROM language_settings WHERE language = ?1", [lang], |r| r.get(0))?;
+    if !to_prune {
         return Ok(());
     }
     let tx = conn.unchecked_transaction()?;
-    for (rank, e) in data.starter_deck()?.iter().enumerate() {
-        add_word_from_entry(&tx, language, e, Origin::Starter, Some(rank as u32 + 1))?;
+    // The ids of the untouched ones, None for the rest.
+    let untouched: Vec<Option<String>> = tx
+        .prepare(
+            "SELECT id, text, reading, gender, gloss, entry_id FROM item i
+             WHERE language = ?1 AND origin = 'starter' AND deleted_at IS NULL AND NOT suspended AND note = ''
+               AND NOT EXISTS (SELECT 1 FROM card c JOIN review_log r ON r.card_id = c.id WHERE c.item_id = i.id)",
+        )?
+        .query_map([lang], |r| {
+            let text: String = r.get(1)?;
+            let fields = (r.get(2)?, r.get(3)?, r.get(4)?);
+            let entry_id: Option<u32> = r.get(5)?;
+            let entry = data.lookup(&text)?.into_iter().find(|e| Some(e.id) == entry_id);
+            let as_imported = entry.is_some_and(|e| e.headword == text && word_from_entry(&e, language) == fields);
+            Ok(if as_imported { Some(r.get(0)?) } else { None })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    // A hard delete, not a tombstone: a deleted Word would never be drawn again. Their Cards have no
+    // log, so nothing else (card_state, review_ahead) points at them.
+    for id in untouched.into_iter().flatten() {
+        tx.execute("DELETE FROM card WHERE item_id = ?1", [&id])?;
+        tx.execute("DELETE FROM item WHERE id = ?1", [&id])?;
     }
-    tx.execute("UPDATE language_settings SET starter_imported = 1 WHERE language = ?1", [language.code()])?;
+    tx.execute("UPDATE language_settings SET starter_to_prune = 0 WHERE language = ?1", [lang])?;
     tx.commit()?;
     Ok(())
 }
@@ -333,10 +374,15 @@ fn queue_sql() -> QueueSql {
     }
 }
 
-/// The next Card to review: due Cards first (most overdue first), then new Cards in deck order up to
-/// the New card limit, then Cards rated Again today. Suspended and deleted Items are skipped, and
-/// once one Card of an Item is rated its sibling is held until the next Study day.
-pub fn next_card(conn: &Connection, language: Language, now: &str) -> Result<Queue> {
+/// The order new Cards come in: the Backlog oldest first, then drawn starter Words in deck order.
+/// Also the tiebreak between Cards due the same day.
+const NEW_ORDER: &str = "i.deck_rank IS NOT NULL, i.deck_rank, i.id";
+
+/// The next Card to review: due Cards first (most overdue first), then new Cards up to the New card
+/// limit (the Backlog, then the Starter deck), then Cards rated Again today. When no new Card is left
+/// and the limit allows one, the next Starter deck Word is drawn. Suspended and deleted Items are
+/// skipped, and once one Card of an Item is rated its sibling is held until the next Study day.
+pub fn next_card(conn: &Connection, data: &LangData, language: Language, now: &str) -> Result<Queue> {
     let lang = language.code();
     let today = day_of(conn, now)?;
     let QueueSql { from, again, in_queue, ahead } = queue_sql();
@@ -359,7 +405,7 @@ pub fn next_card(conn: &Connection, language: Language, now: &str) -> Result<Que
     )?;
     let new_left = (new_card_limit + extra_new).saturating_sub(new_today);
 
-    let (due, new_available, more_ahead): (u32, u32, u32) = conn.query_row(
+    let (due, mut new_available, more_ahead): (u32, u32, u32) = conn.query_row(
         &format!(
             "SELECT count(*) FILTER (WHERE s.card_id IS NOT NULL AND {in_queue}),
                     count(*) FILTER (WHERE s.card_id IS NULL),
@@ -368,31 +414,41 @@ pub fn next_card(conn: &Connection, language: Language, now: &str) -> Result<Que
         params![lang, today],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    let card = conn
-        .query_row(
-            &format!(
-                "SELECT c.id, c.direction, {ITEM_COLUMNS} {from} AND {in_queue} AND (s.card_id IS NOT NULL OR ?3 > 0)
-                 ORDER BY CASE WHEN s.card_id IS NULL THEN 1 WHEN {again} THEN 2 ELSE 0 END,
-                          s.due_day, i.deck_rank IS NULL, i.deck_rank, i.id, c.direction = 'production'
-                 LIMIT 1"
-            ),
-            params![lang, today, new_left],
-            |r| {
-                Ok(ReviewCard {
-                    card_id: r.get(0)?,
-                    direction: from_sql(1, r.get(1)?)?,
-                    item: item_row_at(r, 2)?,
-                })
-            },
-        )
-        .optional()?;
+    // The Card and its place in the queue: 0 due, 1 new, 2 rated Again today.
+    let pick = || -> Result<Option<(u8, ReviewCard)>> {
+        Ok(conn
+            .query_row(
+                &format!(
+                    "SELECT CASE WHEN s.card_id IS NULL THEN 1 WHEN {again} THEN 2 ELSE 0 END AS place,
+                            c.id, c.direction, {ITEM_COLUMNS} {from} AND {in_queue} AND (s.card_id IS NOT NULL OR ?3 > 0)
+                     ORDER BY place, s.due_day, {NEW_ORDER}, c.direction = 'production'
+                     LIMIT 1"
+                ),
+                params![lang, today, new_left],
+                |r| Ok((r.get(0)?, ReviewCard { card_id: r.get(1)?, direction: from_sql(2, r.get(2)?)?, item: item_row_at(r, 3)? })),
+            )
+            .optional()?)
+    };
+    let mut picked = pick()?;
+    let mut undrawn = undrawn(conn, data, language)?;
+    if new_left > 0 && new_available == 0 && picked.as_ref().is_none_or(|(place, _)| *place == 2) && !undrawn.is_empty() {
+        let (rank, e) = undrawn.remove(0);
+        let tx = conn.unchecked_transaction()?;
+        add_word_from_entry(&tx, language, &e, Origin::Starter, Some(rank))?;
+        tx.commit()?;
+        new_available += 2;
+        picked = pick()?;
+    }
+    let card = picked.map(|(_, c)| c);
     // "All done" on a day with ratings meets the Daily goal, however the queue emptied: a rating,
     // a suspend or delete, or a lower New card limit.
     if card.is_none() && reviewed_today > 0 {
         conn.execute("INSERT OR IGNORE INTO queue_cleared (language, day) VALUES (?1, ?2)", params![lang, today])?;
     }
-    let new = new_available.min(new_left);
-    Ok(Queue { card, reviewed_today, daily_goal, due, new, more_new: new_available - new, more_ahead })
+    // Each undrawn Word brings a Recognition and a Production card.
+    let new_total = new_available + 2 * undrawn.len() as u32;
+    let new = new_total.min(new_left);
+    Ok(Queue { card, reviewed_today, daily_goal, due, new, more_new: new_total - new, more_ahead })
 }
 
 /// Today-only shortcuts: let `new_cards` more new Cards in past the New card limit, and bring
@@ -413,7 +469,7 @@ pub fn add_extras(conn: &Connection, language: Language, new_cards: u32, ahead: 
         let soonest: Vec<(String, String)> = tx
             .prepare(&format!(
                 "SELECT c.id, c.item_id {from} AND {not_due}
-                 ORDER BY s.due_day, i.deck_rank IS NULL, i.deck_rank, i.id, c.direction = 'production'"
+                 ORDER BY s.due_day, {NEW_ORDER}, c.direction = 'production'"
             ))?
             .query_map(params![lang, today], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
@@ -527,13 +583,22 @@ mod tests {
         langdata::fixture(Language::Zh, &[("我", "I"), ("你", "you"), ("银行", "bank"), ("工作", "to work")], &[], &[])
     }
 
+    fn texts(items: &[Item]) -> Vec<&str> {
+        items.iter().map(|i| i.text.as_str()).collect()
+    }
+
     #[test]
-    fn the_starter_deck_imports_once_per_language() {
+    fn starter_words_are_drawn_one_at_a_time_in_deck_order() {
         let conn = db::open_in_memory().unwrap();
-        ensure_starter(&conn, &zh(), Language::Zh).unwrap();
-        ensure_starter(&conn, &zh(), Language::Zh).unwrap();
-        let items = list_items(&conn, Language::Zh).unwrap();
-        assert_eq!(items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["我", "你", "银行", "工作"]);
+        assert!(list_items(&conn, Language::Zh).unwrap().is_empty(), "a fresh database has no Items");
+        let q = next_card(&conn, &zh(), Language::Zh, MON_9AM).unwrap();
+        assert_eq!(q.card.unwrap().item.text, "我");
+        assert_eq!(texts(&list_items(&conn, Language::Zh).unwrap()), ["我"], "only what's drawn is listed");
+        // Four Words, two Cards each, all new: the undrawn ones count too.
+        assert_eq!((q.new, q.more_new), (8, 0));
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 3, MON_9AM).unwrap();
+        let q = next_card(&conn, &zh(), Language::Zh, MON_9AM).unwrap();
+        assert_eq!((q.new, q.more_new), (3, 5));
         assert!(list_items(&conn, Language::Nl).unwrap().is_empty());
     }
 
@@ -544,7 +609,7 @@ mod tests {
     fn drain(conn: &Connection, at: &str, rating: u8) -> Vec<(String, Direction)> {
         let mut shown = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        while let Some(c) = next_card(conn, Language::Zh, at).unwrap().card {
+        while let Some(c) = next_card(conn, &zh(), Language::Zh, at).unwrap().card {
             let again = !seen.insert(c.card_id.clone());
             assert!(shown.len() < 100, "the queue never empties: {shown:?}");
             if !again {
@@ -555,33 +620,27 @@ mod tests {
         shown
     }
 
-    fn with_starter() -> Connection {
-        let conn = db::open_in_memory().unwrap();
-        ensure_starter(&conn, &zh(), Language::Zh).unwrap();
-        conn
-    }
-
     #[test]
     fn new_cards_come_in_deck_order_up_to_the_new_card_limit() {
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         crate::settings::set_daily_targets(&conn, Language::Zh, 50, 3, MON_9AM).unwrap();
         let shown = drain(&conn, MON_9AM, 3);
         assert_eq!(shown, [("我".into(), Direction::Recognition), ("你".into(), Direction::Recognition), ("银行".into(), Direction::Recognition)]);
-        assert_eq!(next_card(&conn, Language::Zh, MON_9AM).unwrap().reviewed_today, 3);
+        assert_eq!(next_card(&conn, &zh(), Language::Zh, MON_9AM).unwrap().reviewed_today, 3);
     }
 
     #[test]
     fn rating_one_card_holds_its_sibling_until_the_next_4am() {
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1, MON_9AM).unwrap();
         assert_eq!(drain(&conn, MON_9AM, 3), [("我".into(), Direction::Recognition)]);
         // 3:59 the next morning is still Monday's Study day.
         crate::settings::set_daily_targets(&conn, Language::Zh, 50, 10, MON_9AM).unwrap();
         let tue_359 = "2026-12-29T03:59:00+01:00";
-        let first = next_card(&conn, Language::Zh, tue_359).unwrap().card.unwrap();
+        let first = next_card(&conn, &zh(), Language::Zh, tue_359).unwrap().card.unwrap();
         assert_eq!((first.item.text.as_str(), first.direction), ("你", Direction::Recognition));
         // From 4 am the Production card is back.
-        let first = next_card(&conn, Language::Zh, "2026-12-29T04:00:00+01:00").unwrap().card.unwrap();
+        let first = next_card(&conn, &zh(), Language::Zh, "2026-12-29T04:00:00+01:00").unwrap().card.unwrap();
         assert_eq!((first.item.text.as_str(), first.direction), ("我", Direction::Production));
     }
 
@@ -593,7 +652,7 @@ mod tests {
 
     #[test]
     fn wiping_the_cache_and_replaying_the_log_gives_the_same_due_dates() {
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         for (day, rating) in [("2026-12-28", 3), ("2026-12-29", 1), ("2027-01-03", 4), ("2027-01-20", 2)] {
             drain(&conn, &format!("{day}T10:00:00+01:00"), rating);
         }
@@ -606,7 +665,7 @@ mod tests {
 
     #[test]
     fn signals_are_logged_but_never_change_scheduling() {
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         drain(&conn, MON_9AM, 3);
         let before = cache(&conn);
         let wo = list_items(&conn, Language::Zh).unwrap().into_iter().find(|i| i.text == "我").unwrap();
@@ -622,9 +681,16 @@ mod tests {
         assert_eq!(cache(&conn), before, "replay skips signals");
     }
 
+    /// Every starter Word drawn, each with its Recognition card rated Good on Monday.
+    fn drawn() -> Connection {
+        let conn = db::open_in_memory().unwrap();
+        drain(&conn, MON_9AM, 3);
+        conn
+    }
+
     #[test]
     fn adding_an_existing_word_opens_it_instead_of_creating_a_duplicate() {
-        let conn = with_starter();
+        let conn = drawn();
         let data = zh();
         let bank = list_items(&conn, Language::Zh).unwrap().into_iter().find(|i| i.text == "银行").unwrap();
         assert_eq!(add_word(&conn, &data, Language::Zh, "银行").unwrap(), bank.id);
@@ -637,20 +703,90 @@ mod tests {
     }
 
     #[test]
-    fn a_word_not_in_the_deck_is_added_from_the_dictionary_with_both_cards() {
+    fn an_undrawn_starter_word_is_added_to_the_backlog_and_never_drawn() {
         let conn = db::open_in_memory().unwrap();
+        // Not "already in deck": there's no Word for it yet.
+        assert_eq!(log_lookup(&conn, Language::Zh, "工作", MON_9AM).unwrap(), None);
         let id = add_word(&conn, &zh(), Language::Zh, "工作").unwrap();
         let item = get_item(&conn, &id).unwrap();
         assert_eq!((item.kind, item.origin, item.gloss.as_str()), (Kind::Word, Origin::Dictionary, "to work"));
-        let shown = drain(&conn, MON_9AM, 3);
-        assert_eq!(shown, [("工作".into(), Direction::Recognition)]);
+        let shown: Vec<String> = drain(&conn, MON_9AM, 3).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(shown, ["工作", "我", "你", "银行"], "the Backlog first, and no second 工作");
+    }
+
+    #[test]
+    fn backlog_items_come_before_any_starter_draw_oldest_first() {
+        let conn = db::open_in_memory().unwrap();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1, MON_9AM).unwrap();
+        assert_eq!(drain(&conn, MON_9AM, 3), [("我".into(), Direction::Recognition)]);
+        add_word(&conn, &zh(), Language::Zh, "银行").unwrap();
+        add_sentence(&conn, Language::Zh, "我在银行工作。", "I work at a bank.", None, Origin::Tutor).unwrap();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 10, MON_9AM).unwrap();
+        let tue = "2026-12-29T10:00:00+01:00";
+        let shown: Vec<String> = drain(&conn, tue, 3).into_iter().map(|(t, _)| t).collect();
+        // 我's Production card is a drawn starter Word's; 你 and 工作 are drawn after it.
+        assert_eq!(shown, ["银行", "我在银行工作。", "我", "你", "工作"]);
+    }
+
+    #[test]
+    fn the_new_card_limit_and_extras_span_the_backlog_and_starter_draws() {
+        let conn = db::open_in_memory().unwrap();
+        add_word(&conn, &zh(), Language::Zh, "银行").unwrap();
+        crate::settings::set_daily_targets(&conn, Language::Zh, 50, 2, MON_9AM).unwrap();
+        let q = next_card(&conn, &zh(), Language::Zh, MON_9AM).unwrap();
+        assert_eq!((q.new, q.more_new), (2, 6), "银行's two Cards and three undrawn Words");
+        assert_eq!(drain(&conn, MON_9AM, 3), [("银行".into(), Direction::Recognition), ("我".into(), Direction::Recognition)]);
+        add_extras(&conn, Language::Zh, 1, 0, MON_9AM).unwrap();
+        assert_eq!(drain(&conn, MON_9AM, 3), [("你".into(), Direction::Recognition)]);
+    }
+
+    #[test]
+    fn a_deleted_drawn_starter_word_is_never_drawn_again() {
+        let conn = db::open_in_memory().unwrap();
+        let wo = next_card(&conn, &zh(), Language::Zh, MON_9AM).unwrap().card.unwrap().item;
+        delete_item(&conn, &wo.id, MON_9AM).unwrap();
+        let q = next_card(&conn, &zh(), Language::Zh, MON_9AM).unwrap();
+        assert_eq!(q.new + q.more_new, 6, "three Words left to draw");
+        let shown: Vec<String> = drain(&conn, MON_9AM, 3).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(shown, ["你", "银行", "工作"]);
+    }
+
+    #[test]
+    fn pruning_an_old_import_drops_untouched_starter_words_and_keeps_the_rest() {
+        let conn = db::open_in_memory().unwrap();
+        let data = langdata::fixture(
+            Language::Zh,
+            &[("我", "I"), ("你", "you"), ("银行", "bank"), ("工作", "to work"), ("猫", "cat"), ("狗", "dog"), ("书", "book")],
+            &[],
+            &[],
+        );
+        // What the old eager import left behind.
+        for (rank, e) in data.starter_deck().unwrap().iter().enumerate() {
+            add_word_from_entry(&conn, Language::Zh, e, Origin::Starter, Some(rank as u32 + 1)).unwrap();
+        }
+        conn.execute("UPDATE language_settings SET starter_to_prune = 1 WHERE language = 'zh'", []).unwrap();
+        let id = |text: &str| list_items(&conn, Language::Zh).unwrap().into_iter().find(|i| i.text == text).unwrap().id;
+        let card = |text: &str| conn.query_row("SELECT id FROM card WHERE item_id = ?1 AND direction = 'recognition'", [id(text)], |r| r.get::<_, String>(0)).unwrap();
+        rate(&conn, &card("我"), 3, MON_9AM).unwrap();
+        set_suspended(&conn, &id("你"), true).unwrap();
+        let edit = |text: &str, gloss: &str, note: &str| ItemEdit { text: text.into(), reading: None, gender: None, gloss: gloss.into(), note: note.into() };
+        update_item(&conn, &id("银行"), &edit("银行", "bank", "a note")).unwrap();
+        update_item(&conn, &id("工作"), &edit("工作", "work; job", "")).unwrap();
+        log_lookup(&conn, Language::Zh, "猫", MON_9AM).unwrap();
+        delete_item(&conn, &id("狗"), MON_9AM).unwrap();
+
+        prune_starter(&conn, &data, Language::Zh).unwrap();
+        prune_starter(&conn, &data, Language::Zh).unwrap();
+        assert_eq!(texts(&list_items(&conn, Language::Zh).unwrap()), ["我", "你", "银行", "工作", "猫"], "书 is pruned");
+        let q = next_card(&conn, &data, Language::Zh, MON_9AM).unwrap();
+        assert_eq!(q.new + q.more_new, 2 + 2 + 2 + 2, "银行, 工作 and 猫's Cards, and 书 to draw; the deleted 狗 stays out");
     }
 
     #[test]
     fn suspend_and_delete_remove_an_items_cards_from_review_and_keep_the_log() {
-        let conn = with_starter();
-        let items = list_items(&conn, Language::Zh).unwrap();
+        let conn = db::open_in_memory().unwrap();
         drain(&conn, MON_9AM, 1);
+        let items = list_items(&conn, Language::Zh).unwrap();
         let log_rows = || conn.query_row("SELECT count(*) FROM review_log", [], |r| r.get::<_, i64>(0)).unwrap();
         let logged = log_rows();
 
@@ -658,7 +794,7 @@ mod tests {
         delete_item(&conn, &items[1].id, MON_9AM).unwrap();
         let tue = "2026-12-29T10:00:00+01:00";
         let mut shown: Vec<String> = Vec::new();
-        while let Some(c) = next_card(&conn, Language::Zh, tue).unwrap().card {
+        while let Some(c) = next_card(&conn, &zh(), Language::Zh, tue).unwrap().card {
             shown.push(c.item.text.clone());
             rate(&conn, &c.card_id, 3, tue).unwrap();
         }
@@ -669,13 +805,13 @@ mod tests {
         assert!(!list_items(&conn, Language::Zh).unwrap().iter().any(|i| i.id == items[1].id));
 
         set_suspended(&conn, &items[0].id, false).unwrap();
-        let next = next_card(&conn, Language::Zh, "2026-12-30T10:00:00+01:00").unwrap().card.unwrap();
+        let next = next_card(&conn, &zh(), Language::Zh, "2026-12-30T10:00:00+01:00").unwrap().card.unwrap();
         assert_eq!(next.item.text, "我", "resumed Cards are overdue");
     }
 
     #[test]
     fn the_learner_edits_card_facing_fields_and_the_note() {
-        let conn = with_starter();
+        let conn = drawn();
         let wo = list_items(&conn, Language::Zh).unwrap().remove(0);
         let edit = ItemEdit { text: "我".into(), reading: Some("wǒ".into()), gender: None, gloss: "I; me".into(), note: "first person".into() };
         update_item(&conn, &wo.id, &edit).unwrap();
@@ -685,7 +821,7 @@ mod tests {
 
     #[test]
     fn editing_a_words_text_keeps_it_the_word_for_its_dictionary_headword() {
-        let conn = with_starter();
+        let conn = drawn();
         let bank = list_items(&conn, Language::Zh).unwrap().into_iter().find(|i| i.text == "银行").unwrap();
         let edit = ItemEdit { text: "銀行".into(), reading: None, gender: None, gloss: "bank".into(), note: String::new() };
         update_item(&conn, &bank.id, &edit).unwrap();
@@ -721,62 +857,61 @@ mod tests {
         let conn = db::open_in_memory().unwrap();
         for (code, language) in [("zh", Language::Zh), ("nl", Language::Nl)] {
             let data = LangData::open(&std::path::Path::new("data").join(format!("{code}.sqlite")), language).unwrap();
-            ensure_starter(&conn, &data, language).unwrap();
-            let items = list_items(&conn, language).unwrap();
-            assert!(items.len() > 500, "{code}: {}", items.len());
-            let q = next_card(&conn, language, MON_9AM).unwrap();
+            let q = next_card(&conn, &data, language, MON_9AM).unwrap();
             assert_eq!((q.new, q.due), (10, 0));
-            println!("{code}: {} Items, first {:?}", items.len(), q.card.unwrap().item);
+            assert!(q.more_new > 1000, "{code}: {}", q.more_new);
+            assert_eq!(list_items(&conn, language).unwrap().len(), 1, "{code}: one Word drawn");
+            println!("{code}: first {:?}", q.card.unwrap().item);
         }
     }
 
     #[test]
     fn a_card_rated_again_comes_back_the_same_day_until_rated_otherwise() {
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         crate::settings::set_daily_targets(&conn, Language::Zh, 50, 2, MON_9AM).unwrap();
-        let first = next_card(&conn, Language::Zh, MON_9AM).unwrap().card.unwrap();
+        let first = next_card(&conn, &zh(), Language::Zh, MON_9AM).unwrap().card.unwrap();
         rate(&conn, &first.card_id, 1, MON_9AM).unwrap();
         // The other new Card first, then the one rated Again; Good lets it go.
         assert_eq!(drain(&conn, MON_9AM, 3), [("你".into(), Direction::Recognition), ("我".into(), Direction::Recognition)]);
         // Rated Again twice: back twice.
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1, MON_9AM).unwrap();
         let mut shown = Vec::new();
         for rating in [1, 1, 3] {
-            let c = next_card(&conn, Language::Zh, MON_9AM).unwrap().card.unwrap();
+            let c = next_card(&conn, &zh(), Language::Zh, MON_9AM).unwrap().card.unwrap();
             shown.push(c.item.text.clone());
             rate(&conn, &c.card_id, rating, MON_9AM).unwrap();
         }
         assert_eq!(shown, ["我", "我", "我"]);
-        assert_eq!(next_card(&conn, Language::Zh, MON_9AM).unwrap().card, None);
+        assert_eq!(next_card(&conn, &zh(), Language::Zh, MON_9AM).unwrap().card, None);
     }
 
     #[test]
     fn extra_new_cards_apply_to_today_only() {
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1, MON_9AM).unwrap();
         drain(&conn, MON_9AM, 3);
-        let q = next_card(&conn, Language::Zh, MON_9AM).unwrap();
+        let q = next_card(&conn, &zh(), Language::Zh, MON_9AM).unwrap();
         assert_eq!((q.card, q.more_new), (None, 6), "three unseen Words, two Cards each");
         add_extras(&conn, Language::Zh, 2, 0, MON_9AM).unwrap();
         assert_eq!(drain(&conn, MON_9AM, 3), [("你".into(), Direction::Recognition), ("银行".into(), Direction::Recognition)]);
         // Tomorrow the New card limit is back to 1.
-        assert_eq!(next_card(&conn, Language::Zh, "2026-12-29T10:00:00+01:00").unwrap().new, 1);
+        assert_eq!(next_card(&conn, &zh(), Language::Zh, "2026-12-29T10:00:00+01:00").unwrap().new, 1);
     }
 
     #[test]
     fn extra_reviews_bring_forward_the_cards_due_soonest_once() {
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         drain(&conn, MON_9AM, 4);
         drain(&conn, "2026-12-29T10:00:00+01:00", 4);
         let wed = "2026-12-30T10:00:00+01:00";
-        let q = next_card(&conn, Language::Zh, wed).unwrap();
+        let q = next_card(&conn, &zh(), Language::Zh, wed).unwrap();
         assert_eq!((q.card, q.more_ahead), (None, 8));
         add_extras(&conn, Language::Zh, 0, 2, wed).unwrap();
         let shown = drain(&conn, wed, 3);
         // Monday's Recognition cards are due before Tuesday's Production cards.
         assert_eq!(shown, [("我".into(), Direction::Recognition), ("你".into(), Direction::Recognition)]);
         // 我 and 你's Production cards are held back by their siblings today.
-        assert_eq!(next_card(&conn, Language::Zh, wed).unwrap().more_ahead, 4);
+        assert_eq!(next_card(&conn, &zh(), Language::Zh, wed).unwrap().more_ahead, 4);
     }
 }
