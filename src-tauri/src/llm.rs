@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use genai::adapter::AdapterKind;
 use futures_util::StreamExt;
-use genai::chat::{ChatMessage, ChatOptions, ChatRequest, ChatResponseFormat, ChatStreamEvent, StreamEnd, ToolCall, ToolResponse};
+use genai::chat::{ChatMessage, ChatOptions, ChatRequest, ChatResponse, ChatResponseFormat, ChatStreamEvent, StreamEnd, ToolCall, ToolResponse};
 use genai::resolver::{AuthData, Endpoint};
 use genai::{Client, ModelIden, ServiceTarget};
 
@@ -375,14 +375,40 @@ const MAX_TOOL_ROUNDS: usize = 8;
 pub async fn run_tools(
     client: &Client,
     t: &CallTarget,
-    mut req: ChatRequest,
+    req: ChatRequest,
     opts: ChatOptions,
+    run_tool: impl FnMut(&ToolCall) -> String,
+) -> Result<String> {
+    let caller = Caller::new(client, t, opts).await?;
+    tool_loop(|r| caller.call(r), &t.model.model, req, run_tool).await
+}
+
+/// One model, ready to answer requests one at a time.
+pub struct Caller<'a> {
+    client: &'a Client,
+    st: ServiceTarget,
+    opts: ChatOptions,
+}
+
+impl<'a> Caller<'a> {
+    pub async fn new(client: &'a Client, t: &CallTarget, opts: ChatOptions) -> Result<Caller<'a>> {
+        Ok(Caller { client, st: service_target(client, t).await?, opts: options_for(t.kind, opts) })
+    }
+
+    pub async fn call(&self, req: ChatRequest) -> Result<ChatResponse> {
+        self.client.exec_chat(self.st.clone(), req, Some(&self.opts)).await.map_err(call_error)
+    }
+}
+
+/// [`run_tools`] over any model: `call` answers one request. Tests pass a fake one.
+pub async fn tool_loop<F: Future<Output = Result<ChatResponse>>>(
+    mut call: impl FnMut(ChatRequest) -> F,
+    model: &str,
+    mut req: ChatRequest,
     mut run_tool: impl FnMut(&ToolCall) -> String,
 ) -> Result<String> {
-    let opts = options_for(t.kind, opts);
-    let st = service_target(client, t).await?;
     for _ in 0..MAX_TOOL_ROUNDS {
-        let res = client.exec_chat(st.clone(), req.clone(), Some(&opts)).await.map_err(call_error)?;
+        let res = call(req.clone()).await?;
         let calls: Vec<ToolCall> = res.tool_calls().into_iter().cloned().collect();
         if calls.is_empty() {
             return Ok(res.first_text().unwrap_or_default().to_string());
@@ -390,7 +416,7 @@ pub async fn run_tools(
         let answers: Vec<ToolResponse> = calls.iter().map(|c| ToolResponse::from_tool_call(c, run_tool(c))).collect();
         req = req.append_message(res.into_assistant_message_for_tool_use().expect("has tool calls")).append_message(ChatMessage::from(answers));
     }
-    Err(Error::Invalid(format!("{} kept calling tools without answering", t.model.model)))
+    Err(Error::Invalid(format!("{model} kept calling tools without answering")))
 }
 
 /// The Test button's one tiny call.

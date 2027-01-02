@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pieces } from "./spans";
+import { around, pieces } from "./spans";
 
 describe("pieces", () => {
   it("keeps the text between spans as plain pieces", () => {
@@ -25,5 +25,15 @@ describe("pieces", () => {
       { text: "银行", lemmas: ["银行"] },
       { text: "。" },
     ]);
+  });
+});
+
+describe("around", () => {
+  it("splits a message around the Learner's mistake", () => {
+    expect(around("不，我昨天来了这里吃饭过。", "我昨天来了这里吃饭过")).toEqual(["不，", "我昨天来了这里吃饭过", "。"]);
+  });
+  it("marks the whole message when the mistake isn't quoted exactly", () => {
+    expect(around("Ik heb gegaan.", "ik ben gegaan")).toEqual(["", "Ik heb gegaan.", ""]);
+    expect(around("Ik heb gegaan.", "")).toEqual(["", "Ik heb gegaan.", ""]);
   });
 });

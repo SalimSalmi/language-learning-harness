@@ -32,11 +32,11 @@ pub enum Direction {
 }
 
 // The DB stores these enums as their lowercase serde names.
-fn to_sql<T: Serialize>(v: T) -> String {
+pub(crate) fn to_sql<T: Serialize>(v: T) -> String {
     serde_json::to_value(v).unwrap().as_str().unwrap().to_string()
 }
 
-fn from_sql<T: serde::de::DeserializeOwned>(col: usize, s: String) -> rusqlite::Result<T> {
+pub(crate) fn from_sql<T: serde::de::DeserializeOwned>(col: usize, s: String) -> rusqlite::Result<T> {
     serde_json::from_value(serde_json::Value::String(s))
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(col, rusqlite::types::Type::Text, e.into()))
 }
@@ -115,7 +115,7 @@ pub struct ItemEdit {
 
 /// The dedupe key: a Word's trimmed headword, or a Sentence's text lowercased, with its whitespace
 /// collapsed and its final punctuation dropped.
-fn norm(kind: Kind, text: &str) -> String {
+pub(crate) fn norm(kind: Kind, text: &str) -> String {
     match kind {
         Kind::Word => text.trim().to_string(),
         _ => text
@@ -158,7 +158,7 @@ pub fn delete_item(conn: &Connection, id: &str, at: &str) -> Result<()> {
 }
 
 /// The Item of `kind` with dedupe key `key`, deleted or not.
-fn find_item(conn: &Connection, language: Language, kind: Kind, key: &str) -> Result<Option<String>> {
+pub(crate) fn find_item(conn: &Connection, language: Language, kind: Kind, key: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row("SELECT id FROM item WHERE language = ?1 AND kind = ?2 AND norm = ?3", params![language.code(), to_sql(kind), key], |r| r.get(0))
         .optional()?)
@@ -169,21 +169,19 @@ fn restore(conn: &Connection, id: String) -> Result<String> {
     Ok(id)
 }
 
-/// Add to cards from the dictionary: returns the existing Word for `headword` if there is one
-/// (restoring it if deleted), otherwise adds it from its most frequent dictionary entry.
-pub fn add_word(conn: &Connection, data: &LangData, language: Language, headword: &str) -> Result<String> {
+/// Add to cards from the dictionary (or an accepted Proposal): returns the existing Word for `headword`
+/// if there is one (restoring it if deleted), otherwise adds it from its most frequent dictionary entry.
+pub fn add_word(conn: &Connection, data: &LangData, language: Language, headword: &str, origin: Origin) -> Result<String> {
     let key = norm(Kind::Word, headword);
     match (find_item(conn, language, Kind::Word, &key)?, data.lookup(&key)?.into_iter().next()) {
         (Some(id), _) => restore(conn, id),
-        (None, Some(e)) => add_word_from_entry(conn, language, &e, Origin::Dictionary, None),
+        (None, Some(e)) => add_word_from_entry(conn, language, &e, origin, None),
         (None, None) => Err(Error::Invalid(format!("“{headword}” isn't in the dictionary"))),
     }
 }
 
 /// Adds a Sentence, or a Correction when the Learner's `original` attempt is given, or returns the
 /// existing one with the same normalised text.
-// Called by the Tutor (phase 8) and accepted Proposals (phase 7).
-#[allow(dead_code)]
 pub fn add_sentence(conn: &Connection, language: Language, text: &str, english: &str, original: Option<&str>, origin: Origin) -> Result<String> {
     let kind = if original.is_some() { Kind::Correction } else { Kind::Sentence };
     let key = norm(kind, text);
@@ -567,11 +565,18 @@ pub fn log_lookup(conn: &Connection, language: Language, headword: &str, at: &st
         )
         .optional()?;
     let Some((item_id, card_id)) = found else { return Ok(None) };
-    conn.execute(
-        "INSERT INTO review_log (id, card_id, reviewed_at, source, outcome) VALUES (?1, ?2, ?3, 'dictionary', 'fail')",
-        params![new_id(), card_id, at],
-    )?;
+    log_signal(conn, &card_id, "dictionary", false, at)?;
     Ok(Some(item_id))
+}
+
+/// Appends a signal (`source` is `dictionary` or `evaluator`) to the log. Replay skips it, so it
+/// never changes scheduling (ADR 0002).
+pub(crate) fn log_signal(conn: &Connection, card_id: &str, source: &str, pass: bool, at: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO review_log (id, card_id, reviewed_at, source, outcome) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![new_id(), card_id, at, source, if pass { "pass" } else { "fail" }],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -693,13 +698,13 @@ mod tests {
         let conn = drawn();
         let data = zh();
         let bank = list_items(&conn, Language::Zh).unwrap().into_iter().find(|i| i.text == "银行").unwrap();
-        assert_eq!(add_word(&conn, &data, Language::Zh, "银行").unwrap(), bank.id);
+        assert_eq!(add_word(&conn, &data, Language::Zh, "银行", Origin::Dictionary).unwrap(), bank.id);
         assert_eq!(list_items(&conn, Language::Zh).unwrap().len(), 4);
         // A deleted Word comes back rather than being duplicated.
         delete_item(&conn, &bank.id, MON_9AM).unwrap();
-        assert_eq!(add_word(&conn, &data, Language::Zh, "银行").unwrap(), bank.id);
+        assert_eq!(add_word(&conn, &data, Language::Zh, "银行", Origin::Dictionary).unwrap(), bank.id);
         assert_eq!(get_item(&conn, &bank.id).unwrap().text, "银行");
-        assert!(add_word(&conn, &data, Language::Zh, "猫").is_err(), "no dictionary entry");
+        assert!(add_word(&conn, &data, Language::Zh, "猫", Origin::Dictionary).is_err(), "no dictionary entry");
     }
 
     #[test]
@@ -707,7 +712,7 @@ mod tests {
         let conn = db::open_in_memory().unwrap();
         // Not "already in deck": there's no Word for it yet.
         assert_eq!(log_lookup(&conn, Language::Zh, "工作", MON_9AM).unwrap(), None);
-        let id = add_word(&conn, &zh(), Language::Zh, "工作").unwrap();
+        let id = add_word(&conn, &zh(), Language::Zh, "工作", Origin::Dictionary).unwrap();
         let item = get_item(&conn, &id).unwrap();
         assert_eq!((item.kind, item.origin, item.gloss.as_str()), (Kind::Word, Origin::Dictionary, "to work"));
         let shown: Vec<String> = drain(&conn, MON_9AM, 3).into_iter().map(|(t, _)| t).collect();
@@ -719,7 +724,7 @@ mod tests {
         let conn = db::open_in_memory().unwrap();
         crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1, MON_9AM).unwrap();
         assert_eq!(drain(&conn, MON_9AM, 3), [("我".into(), Direction::Recognition)]);
-        add_word(&conn, &zh(), Language::Zh, "银行").unwrap();
+        add_word(&conn, &zh(), Language::Zh, "银行", Origin::Dictionary).unwrap();
         add_sentence(&conn, Language::Zh, "我在银行工作。", "I work at a bank.", None, Origin::Tutor).unwrap();
         crate::settings::set_daily_targets(&conn, Language::Zh, 50, 10, MON_9AM).unwrap();
         let tue = "2026-12-29T10:00:00+01:00";
@@ -731,7 +736,7 @@ mod tests {
     #[test]
     fn the_new_card_limit_and_extras_span_the_backlog_and_starter_draws() {
         let conn = db::open_in_memory().unwrap();
-        add_word(&conn, &zh(), Language::Zh, "银行").unwrap();
+        add_word(&conn, &zh(), Language::Zh, "银行", Origin::Dictionary).unwrap();
         crate::settings::set_daily_targets(&conn, Language::Zh, 50, 2, MON_9AM).unwrap();
         let q = next_card(&conn, &zh(), Language::Zh, MON_9AM).unwrap();
         assert_eq!((q.new, q.more_new), (2, 6), "银行's two Cards and three undrawn Words");
@@ -825,7 +830,7 @@ mod tests {
         let bank = list_items(&conn, Language::Zh).unwrap().into_iter().find(|i| i.text == "银行").unwrap();
         let edit = ItemEdit { text: "銀行".into(), reading: None, gender: None, gloss: "bank".into(), note: String::new() };
         update_item(&conn, &bank.id, &edit).unwrap();
-        assert_eq!(add_word(&conn, &zh(), Language::Zh, "银行").unwrap(), bank.id);
+        assert_eq!(add_word(&conn, &zh(), Language::Zh, "银行", Origin::Dictionary).unwrap(), bank.id);
         assert_eq!(log_lookup(&conn, Language::Zh, "银行", MON_9AM).unwrap(), Some(bank.id));
     }
 
