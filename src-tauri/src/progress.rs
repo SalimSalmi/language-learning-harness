@@ -112,25 +112,22 @@ pub fn stats(conn: &Connection, language: Language, now: &str) -> Result<Progres
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cards::{self, ensure_starter, next_card, rate};
+    use crate::cards::{self, next_card, rate};
     use crate::{db, langdata};
 
-    fn with_starter() -> Connection {
-        let conn = db::open_in_memory().unwrap();
-        let data = langdata::fixture(Language::Zh, &[("我", "I"), ("你", "you"), ("银行", "bank"), ("工作", "to work")], &[], &[]);
-        ensure_starter(&conn, &data, Language::Zh).unwrap();
-        conn
+    fn zh() -> langdata::LangData {
+        langdata::fixture(Language::Zh, &[("我", "I"), ("你", "you"), ("银行", "bank"), ("工作", "to work")], &[], &[])
     }
 
     /// Rates the next Card in the queue at `at`.
     fn review(conn: &Connection, at: &str, rating: u8) {
-        let c = next_card(conn, Language::Zh, at).unwrap().card.expect("a Card to review");
+        let c = next_card(conn, &zh(), Language::Zh, at).unwrap().card.expect("a Card to review");
         rate(conn, &c.card_id, rating, at).unwrap();
     }
 
     #[test]
     fn the_streak_counts_study_days_that_end_at_4am_and_breaks_on_a_gap_day() {
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         // Mon, then Tue at 3:30 am (still Monday's Study day), Wed, Thu: Tue's Study day is a gap.
         for at in ["2026-12-28T10:00:00+01:00", "2026-12-29T03:30:00+01:00", "2026-12-30T10:00:00+01:00", "2026-12-31T10:00:00+01:00"] {
             review(&conn, at, 3);
@@ -151,13 +148,13 @@ mod tests {
 
     #[test]
     fn a_known_word_has_a_recognition_card_stable_for_21_days_and_isnt_suspended_or_deleted() {
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         crate::settings::set_daily_targets(&conn, Language::Zh, 50, 1, "2026-12-28T09:00:00+01:00").unwrap();
         review(&conn, "2026-12-28T10:00:00+01:00", 4);
         let later = "2027-03-01T10:00:00+01:00";
         assert_eq!(stats(&conn, Language::Zh, later).unwrap().known_words, 0, "one Easy isn't 21 days stable");
         // 我's Recognition card is due again; a second Easy makes it known.
-        let c = next_card(&conn, Language::Zh, later).unwrap().card.unwrap();
+        let c = next_card(&conn, &zh(), Language::Zh, later).unwrap().card.unwrap();
         assert_eq!((c.item.text.as_str(), c.direction), ("我", cards::Direction::Recognition));
         rate(&conn, &c.card_id, 4, later).unwrap();
         assert_eq!(stats(&conn, Language::Zh, later).unwrap().known_words, 1);
@@ -171,7 +168,7 @@ mod tests {
 
     #[test]
     fn the_chart_shows_ratings_per_study_day_for_the_last_30_days_without_signals() {
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         review(&conn, "2026-12-28T10:00:00+01:00", 3);
         review(&conn, "2026-12-28T11:00:00+01:00", 3);
         review(&conn, "2026-12-29T03:30:00+01:00", 3);
@@ -189,7 +186,7 @@ mod tests {
 
     #[test]
     fn changing_the_daily_goal_leaves_the_days_before_it_alone() {
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         crate::settings::set_daily_targets(&conn, Language::Zh, 1, 10, "2026-12-27T10:00:00+01:00").unwrap();
         review(&conn, "2026-12-28T10:00:00+01:00", 3);
         // Raised on Tuesday at 3:30 am, which is still Monday's Study day: Monday is judged against 2.
@@ -215,15 +212,15 @@ mod tests {
 
     #[test]
     fn clearing_the_days_queue_meets_the_daily_goal_even_below_it() {
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         // Monday: four new Cards, all rated, so the queue is cleared at 4 of 50.
         let mon = "2026-12-28T10:00:00+01:00";
-        while next_card(&conn, Language::Zh, mon).unwrap().card.is_some() {
+        while next_card(&conn, &zh(), Language::Zh, mon).unwrap().card.is_some() {
             review(&conn, mon, 3);
         }
         // Tuesday: one rating, with Cards still left.
         review(&conn, "2026-12-29T10:00:00+01:00", 3);
-        assert!(next_card(&conn, Language::Zh, "2026-12-29T10:00:00+01:00").unwrap().card.is_some());
+        assert!(next_card(&conn, &zh(), Language::Zh, "2026-12-29T10:00:00+01:00").unwrap().card.is_some());
         let p = stats(&conn, Language::Zh, "2026-12-29T12:00:00+01:00").unwrap();
         let met = |d: &Day| (d.date.clone(), d.reviews, d.met);
         assert_eq!(p.days[28..].iter().map(met).collect::<Vec<_>>(), [("2026-12-28".into(), 4, true), ("2026-12-29".into(), 1, false)]);
@@ -231,15 +228,15 @@ mod tests {
 
     #[test]
     fn suspending_the_last_card_left_also_clears_the_days_queue() {
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         let mon = "2026-12-28T10:00:00+01:00";
         for _ in 0..3 {
             review(&conn, mon, 3);
         }
-        let last = next_card(&conn, Language::Zh, mon).unwrap().card.unwrap();
+        let last = next_card(&conn, &zh(), Language::Zh, mon).unwrap().card.unwrap();
         cards::set_suspended(&conn, &last.item.id, true).unwrap();
         // The Review screen refetches its queue and shows "All done".
-        assert_eq!(next_card(&conn, Language::Zh, mon).unwrap().card, None);
+        assert_eq!(next_card(&conn, &zh(), Language::Zh, mon).unwrap().card, None);
         let p = stats(&conn, Language::Zh, mon).unwrap();
         assert_eq!((p.days[29].reviews, p.days[29].met), (3, true));
     }
@@ -247,7 +244,7 @@ mod tests {
     #[test]
     fn a_conversation_message_makes_a_study_day_and_counts_the_conversation() {
         use crate::conversation::{self, Scenario};
-        let conn = with_starter();
+        let conn = db::open_in_memory().unwrap();
         crate::settings::set_level(&conn, Language::Zh, "HSK 3.0 band 1").unwrap();
         let scenario = Scenario { setting: "A café.".into(), partner_role: "the waiter".into(), learner_role: "a guest".into(), goal: String::new() };
         let m = crate::llm::ModelRef { provider: crate::llm::Provider::Ollama, model: "gemma3".into() };

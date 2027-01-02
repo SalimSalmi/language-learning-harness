@@ -48,11 +48,11 @@ fn with_data<T>(data: &State<Data>, language: Language, f: impl FnOnce(&LangData
     f(&open[&language]).map_err(|e| e.to_string())
 }
 
-/// Opens the language's data and imports its starter deck if that hasn't happened yet.
+/// Opens the language's data and, once, prunes a Starter deck imported whole before it was drawn lazily.
 fn with_cards<T>(db: &State<Db>, data: &State<Data>, language: Language, f: impl FnOnce(&Connection, &LangData) -> error::Result<T>) -> CmdResult<T> {
     with_db(db, |c| {
         with_data(data, language, |d| {
-            cards::ensure_starter(c, d, language)?;
+            cards::prune_starter(c, d, language)?;
             f(c, d)
         })
         .map_err(error::Error::Invalid)
@@ -66,7 +66,7 @@ fn set_daily_targets(db: State<Db>, language: Language, daily_goal: u32, new_car
 
 #[tauri::command]
 fn review_next(db: State<Db>, data: State<Data>, language: Language) -> CmdResult<Queue> {
-    with_cards(&db, &data, language, |c, _| cards::next_card(c, language, &cards::now(c)?))
+    with_cards(&db, &data, language, |c, d| cards::next_card(c, d, language, &cards::now(c)?))
 }
 
 #[tauri::command]
@@ -132,9 +132,10 @@ struct Lookup {
 /// A click on a word: its dictionary entries. A click on an existing Word logs a signal.
 #[tauri::command]
 fn look_up(db: State<Db>, data: State<Data>, language: Language, headword: String) -> CmdResult<Lookup> {
-    let word_id = with_db(&db, |c| cards::log_lookup(c, language, &headword, &cards::now(c)?))?;
-    let entries = with_data(&data, language, |d| Ok(d.lookup(&headword)?))?;
-    Ok(Lookup { entries, word_id })
+    // Through `with_cards`, so an old import is pruned before a lookup signal could keep its Word.
+    with_cards(&db, &data, language, |c, d| {
+        Ok(Lookup { word_id: cards::log_lookup(c, language, &headword, &cards::now(c)?)?, entries: d.lookup(&headword)? })
+    })
 }
 
 /// The one `genai` client; it holds no keys, each call brings its own.

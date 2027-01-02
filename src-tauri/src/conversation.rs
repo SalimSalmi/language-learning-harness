@@ -538,13 +538,12 @@ mod tests {
         let words: Vec<(String, String)> = (0..30).map(|i| (format!("词{i:02}"), format!("word {i}"))).collect();
         let entries: Vec<(&str, &str)> = words.iter().map(|(w, g)| (w.as_str(), g.as_str())).collect();
         let data = crate::langdata::fixture(Language::Zh, &entries, &[], &[]);
-        crate::cards::ensure_starter(&conn, &data, Language::Zh).unwrap();
         crate::settings::set_daily_targets(&conn, Language::Zh, 100, 30, AT).unwrap();
         // Rate each Word's first Card once on Monday: Good, so all come due again later. 词00 is rated Easy,
         // so it's due last; 词01 is suspended.
         let mon = "2026-12-28T10:00:00+01:00";
         let mut seen = std::collections::HashSet::new();
-        while let Some(c) = crate::cards::next_card(&conn, Language::Zh, mon).unwrap().card {
+        while let Some(c) = crate::cards::next_card(&conn, &data, Language::Zh, mon).unwrap().card {
             if !seen.insert(c.item.id.clone()) { break; }
             crate::cards::rate(&conn, &c.card_id, if c.item.text == "词00" { 4 } else { 3 }, mon).unwrap();
             if c.item.text == "词01" { crate::cards::set_suspended(&conn, &c.item.id, true).unwrap(); }
