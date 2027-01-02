@@ -410,8 +410,11 @@ pub async fn model_names(client: &Client, t: &CallTarget) -> Result<Vec<String>>
 /// Provider-specific request tweaks every call gets.
 fn options_for(kind: AdapterKind, opts: ChatOptions) -> ChatOptions {
     if kind == AdapterKind::OpenRouter && matches!(opts.response_format, Some(ChatResponseFormat::JsonSpec(_))) {
-        // Otherwise OpenRouter may route to a backend that ignores the schema.
-        return opts.with_extra_body(serde_json::json!({"provider": {"require_parameters": true}}));
+        // Otherwise OpenRouter may route to a backend that ignores the schema. require_parameters makes every
+        // parameter mandatory, and some backends (Mistral's) take no temperature, so send none.
+        let mut opts = opts.with_extra_body(serde_json::json!({"provider": {"require_parameters": true}}));
+        opts.temperature = None;
+        return opts;
     }
     opts
 }
@@ -568,7 +571,8 @@ mod tests {
     fn openrouter_must_honour_a_json_schema() {
         let schema = ChatOptions::default()
             .with_response_format(ChatResponseFormat::JsonSpec(JsonSpec::new("x", serde_json::json!({"type": "object"}))));
-        let body = options_for(AdapterKind::OpenRouter, schema.clone()).extra_body;
+        let body = options_for(AdapterKind::OpenRouter, schema.clone().with_temperature(0.9)).extra_body;
+        assert_eq!(options_for(AdapterKind::OpenRouter, schema.clone().with_temperature(0.9)).temperature, None);
         assert_eq!(body, Some(serde_json::json!({"provider": {"require_parameters": true}})));
 
         assert_eq!(options_for(AdapterKind::OpenRouter, ChatOptions::default()).extra_body, None, "no schema");
