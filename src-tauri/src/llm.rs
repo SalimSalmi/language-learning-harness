@@ -299,7 +299,25 @@ pub fn keychain_delete(provider: Provider) -> Result<()> {
 }
 
 fn call_error(e: genai::Error) -> Error {
-    Error::Invalid(e.to_string())
+    Error::Invalid(plain_error(&e.to_string()))
+}
+
+/// Known Provider failures in plain words; anything else passes through as is.
+fn plain_error(raw: &str) -> String {
+    let plain = if raw.contains("No endpoints found") {
+        "No OpenRouter server for this model supports what this call needs under your OpenRouter privacy settings. Pick another model, or allow more servers in OpenRouter's privacy settings."
+    } else if raw.contains("'401") || raw.contains("'403") {
+        "The Provider rejected the API key. Check it in Settings."
+    } else if raw.contains("'402") {
+        "The Provider account is out of credit."
+    } else if raw.contains("'429") {
+        "The Provider is limiting requests, or the account is out of quota. Wait a moment and retry."
+    } else if raw.contains("error sending request") || raw.contains("Connection refused") {
+        "Couldn't reach the Provider. Check your connection, or that Ollama or LM Studio is running."
+    } else {
+        return raw.to_string();
+    };
+    plain.to_string()
 }
 
 async fn service_target(client: &Client, t: &CallTarget) -> Result<ServiceTarget> {
@@ -406,6 +424,17 @@ mod tests {
 
     fn status(conn: &Connection, p: Provider) -> ProviderStatus {
         settings(conn).unwrap().providers.into_iter().find(|s| s.provider == p).unwrap()
+    }
+
+    #[test]
+    fn provider_errors_read_in_plain_words() {
+        let or = "Web call failed for model 'm (adapter: OpenRouter)'. Cause: Request failed with status code '404 Not Found'. Response body: {\"error\":{\"message\":\"No endpoints found that can handle the requested parameters.\"}}";
+        assert!(plain_error(or).contains("privacy settings"), "{}", plain_error(or));
+        assert!(plain_error("status code '401 Unauthorized'").contains("API key"));
+        assert!(plain_error("status code '402 Payment Required'").contains("credit"));
+        assert!(plain_error("status code '429 Too Many Requests'").contains("Wait"));
+        assert!(plain_error("error sending request: Connection refused").contains("reach"));
+        assert_eq!(plain_error("something else"), "something else");
     }
 
     #[test]
