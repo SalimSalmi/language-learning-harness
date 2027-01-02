@@ -316,7 +316,8 @@ struct Evaluated {
 
 /// Runs the Evaluator on the Conversation's latest Learner message, if it hasn't been judged, in the
 /// background. Each outcome is recorded; a turn that fails twice is marked "not evaluated".
-// ponytail: a turn whose run the app closed during is never judged; re-run on open if that matters.
+// ponytail: a turn whose run the app closed during, or whose Conversation couldn't be read, is never judged;
+// re-run unjudged turns on open if that matters.
 async fn evaluate_turn(app: tauri::AppHandle, id: String) {
     let (db, data, client) = (app.state::<Db>(), app.state::<Data>(), app.state::<Llm>());
     let found = with_db(&db, |c| {
@@ -352,7 +353,8 @@ fn get_proposals(db: State<Db>, id: String) -> CmdResult<evaluator::Proposals> {
 
 /// Accepts a Proposal, creating its Item (Origin: evaluator). Returns the Item's id.
 #[tauri::command]
-fn accept_proposal(db: State<Db>, data: State<Data>, language: Language, id: String) -> CmdResult<String> {
+fn accept_proposal(db: State<Db>, data: State<Data>, id: String) -> CmdResult<String> {
+    let language = with_db(&db, |c| evaluator::language_of(c, &id))?;
     with_cards(&db, &data, language, |c, d| evaluator::accept(c, d, &id))
 }
 

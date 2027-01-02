@@ -219,10 +219,10 @@ fn entry_for(data: &LangData, text: &str) -> Result<Entry> {
     Ok(e)
 }
 
-/// Whether an Item or a Proposal already covers `kind` + `key`. A pending Proposal counts in any
-/// Conversation of the language, a dismissed one only in this Conversation.
+/// Whether an Item that isn't deleted or a Proposal already covers `kind` + `key`. A pending Proposal
+/// counts in any Conversation of the language, a dismissed one only in this Conversation.
 fn check_new(conn: &Connection, conv: &Conversation, kind: Kind, key: &str) -> Result<()> {
-    if find_item(conn, conv.language, kind, key)?.is_some() {
+    if live(conn, find_item(conn, conv.language, kind, key)?)?.is_some() {
         return bounce("already in the deck");
     }
     let proposed: bool = conn.query_row(
@@ -255,12 +255,24 @@ fn propose_word(conn: &Connection, data: &LangData, conv: &Conversation, run: &R
 /// A Word of the language that hasn't been deleted, by its surface form.
 fn deck_word(conn: &Connection, data: &LangData, conv: &Conversation, text: &str) -> Result<Option<String>> {
     let Ok(e) = entry_for(data, text) else { return Ok(None) };
-    let id = find_item(conn, conv.language, Kind::Word, &norm(Kind::Word, &e.headword))?;
-    let live = |id: &String| conn.query_row("SELECT deleted_at IS NULL FROM item WHERE id = ?1", [id], |r| r.get(0));
-    Ok(match id {
-        Some(id) if live(&id)? => Some(id),
-        _ => None,
-    })
+    live(conn, find_item(conn, conv.language, Kind::Word, &norm(Kind::Word, &e.headword))?)
+}
+
+/// The Item, unless it was deleted.
+fn live(conn: &Connection, id: Option<String>) -> Result<Option<String>> {
+    let Some(id) = id else { return Ok(None) };
+    let deleted: bool = conn.query_row("SELECT deleted_at IS NOT NULL FROM item WHERE id = ?1", [&id], |r| r.get(0))?;
+    Ok((!deleted).then_some(id))
+}
+
+/// The language of a Proposal's Conversation.
+pub fn language_of(conn: &Connection, id: &str) -> Result<crate::settings::Language> {
+    let code: String = conn.query_row(
+        "SELECT c.language FROM proposal p JOIN conversation c ON c.id = p.conversation_id WHERE p.id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    Ok(crate::settings::Language::from_code(&code))
 }
 
 /// Words by lemma and Sentences and Corrections containing `text`, not deleted.
@@ -412,9 +424,13 @@ mod tests {
         let unknown = call("propose_word", json!({"text": "umbrella"}));
         assert!(unknown.starts_with("rejected:") && unknown.contains("dictionary"), "{unknown}");
         assert!(call("propose_word", json!({})).starts_with("rejected:"));
+        let tea = crate::cards::find_item(&conn, Language::Zh, Kind::Word, "茶").unwrap().unwrap();
+        crate::cards::delete_item(&conn, &tea, AT).unwrap();
+        assert_eq!(call("propose_word", json!({"text": "茶"})), "ok", "a deleted Word isn't in the deck");
 
         let p = proposals(&conn, &conv.id).unwrap().proposals;
-        assert_eq!(p.len(), 1);
+        assert_eq!(p.len(), 2);
+        let p = &p[1..];
         assert_eq!((p[0].kind, p[0].text.as_str(), p[0].english.as_str()), (Kind::Word, "伞", "umbrella"));
         assert_eq!(p[0].message_id, run.message_id);
         assert!(crate::cards::list_items(&conn, Language::Zh).unwrap().iter().all(|i| i.text != "伞"), "no Item until accepted");

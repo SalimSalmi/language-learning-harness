@@ -75,11 +75,11 @@ export function useProposals(id: string) {
 }
 
 /** Accept (creating the Item) or dismiss a Proposal. */
-export function useDecide(conversationId: string, language: Language) {
+export function useDecide(conversationId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, accept }: { id: string; accept: boolean }) =>
-      accept ? commands.acceptProposal(language, id) : commands.dismissProposal(id),
+      accept ? commands.acceptProposal(id) : commands.dismissProposal(id),
     onSettled: () =>
       Promise.all([qc.invalidateQueries({ queryKey: proposalsKey(conversationId) }), qc.invalidateQueries({ queryKey: cardsKey })]),
   });

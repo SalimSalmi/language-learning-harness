@@ -32,7 +32,7 @@ export function Conversation() {
 function Chat({ conv }: { conv: Conv }) {
   const turn = useTurn(conv.id);
   const proposals = useProposals(conv.id).data;
-  const decide = useDecide(conv.id, conv.language);
+  const decide = useDecide(conv.id);
   // While a turn runs: the Learner's message being sent, and the Partner's reply as it streams.
   const [sending, setSending] = useState<string | null>(null);
   const [streamed, setStreamed] = useState<string | null>(null);

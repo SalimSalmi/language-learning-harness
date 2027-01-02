@@ -56,7 +56,7 @@ export const commands = {
 	/** The Conversation's Proposals, newest first, and its turns marked "not evaluated". */
 	getProposals: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Proposals_Serialize>("get_proposals", { id }, options),
 	/** Accepts a Proposal, creating its Item (Origin: evaluator). Returns the Item's id. */
-	acceptProposal: (language: Language, id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("accept_proposal", { language, id }, options),
+	acceptProposal: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("accept_proposal", { id }, options),
 	dismissProposal: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_proposal", { id }, options),
 };
 
