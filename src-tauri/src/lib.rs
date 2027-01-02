@@ -1,4 +1,5 @@
 mod cards;
+mod conversation;
 mod db;
 mod error;
 mod langdata;
@@ -7,6 +8,7 @@ mod progress;
 mod settings;
 
 use cards::{Item, ItemEdit, Queue};
+use conversation::{Conversation, Scenario, Summary};
 use langdata::{Entry, LangData, Span};
 use llm::{Agent, LlmSettings, ModelRef, Provider};
 use rusqlite::Connection;
@@ -194,6 +196,111 @@ async fn test_model(db: State<'_, Db>, client: State<'_, Llm>, agent: Agent, on_
 }
 
 #[tauri::command]
+fn list_conversations(db: State<Db>, language: Language) -> CmdResult<Vec<Summary>> {
+    with_db(&db, |c| conversation::list(c, language))
+}
+
+#[tauri::command]
+fn get_conversation(db: State<Db>, id: String) -> CmdResult<Conversation> {
+    with_db(&db, |c| conversation::get(c, &id))
+}
+
+/// Adds a call target's key, read after the DB lock is released: the Keychain may prompt.
+fn keyed(target: llm::CallTarget) -> CmdResult<llm::CallTarget> {
+    target.with_key(llm::keychain_get).map_err(|e| e.to_string())
+}
+
+/// 3 topic suggestions from the Level and the last 10 Scenarios. Not saved.
+#[tauri::command]
+async fn suggest_topics(db: State<'_, Db>, client: State<'_, Llm>, language: Language) -> CmdResult<Vec<String>> {
+    let (t, (req, opts)) = with_db(&db, |c| {
+        let recent = conversation::recent_scenarios(c, language)?;
+        Ok((llm::resolve(c, Agent::Default)?, conversation::suggest_request(language, &settings::level(c, language)?, &recent)))
+    })?;
+    let raw = llm::chat(&client.0, &keyed(t)?, req, opts).await.map_err(|e| e.to_string())?;
+    conversation::parse_topics(&raw).map_err(|e| e.to_string())
+}
+
+/// Turns a topic into a Scenario the Learner can edit before starting. Not saved.
+#[tauri::command]
+async fn make_scenario(db: State<'_, Db>, client: State<'_, Llm>, language: Language, topic: String, context: String) -> CmdResult<Scenario> {
+    if topic.trim().is_empty() {
+        return Err("enter a topic".into());
+    }
+    let (t, (req, opts)) = with_db(&db, |c| {
+        Ok((llm::resolve(c, Agent::Default)?, conversation::scenario_request(language, &settings::level(c, language)?, &topic, &context)))
+    })?;
+    let raw = llm::chat(&client.0, &keyed(t)?, req, opts).await.map_err(|e| e.to_string())?;
+    conversation::parse_scenario(&raw).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn start_conversation(db: State<Db>, language: Language, topic: String, scenario: Scenario) -> CmdResult<String> {
+    with_db(&db, |c| conversation::start(c, language, &topic, &scenario, &cards::now(c)?))
+}
+
+/// What the Partner's turn streams to the Conversation screen.
+#[derive(Serialize, Clone, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum TurnEvent {
+    /// More of the Partner's reply.
+    Chunk { text: String },
+    /// The Coach's Feedback, now saved. The Partner's nudge streams next, so drop what streamed before it.
+    Feedback,
+}
+
+/// The Partner's next reply, streamed over `on_event`. With `text`, saves it as the Learner's message first;
+/// without, answers a message still waiting for its reply, or opens the Conversation. If the Partner calls
+/// the Coach, its Feedback is saved before the nudge. Failures leave the Learner's message waiting: nothing
+/// falls back.
+#[tauri::command]
+async fn partner_turn(
+    db: State<'_, Db>,
+    data: State<'_, Data>,
+    client: State<'_, Llm>,
+    id: String,
+    text: Option<String>,
+    on_event: Channel<TurnEvent>,
+) -> CmdResult<()> {
+    let (conv, partner, coach) = with_db(&db, |c| {
+        // Saved before anything can fail, so a missing model doesn't lose what the Learner typed: Retry sends it.
+        if let Some(text) = &text {
+            conversation::add_learner(c, &id, text, &cards::now(c)?)?;
+        }
+        let conv = conversation::get(c, &id)?;
+        if !conv.awaiting_partner {
+            return Err(error::Error::Invalid("it's your turn: the Partner has already replied".into()));
+        }
+        Ok((conv, llm::resolve(c, Agent::Partner)?, llm::resolve(c, Agent::Coach)?))
+    })?;
+    let partner = keyed(partner)?;
+    let err = |e: error::Error| e.to_string();
+    let send = |text: &str| {
+        let _ = on_event.send(TurnEvent::Chunk { text: text.to_string() });
+    };
+    let req = conversation::partner_request(&conv);
+    let (mut reply, end) = llm::stream_end(&client.0, &partner, req.clone(), conversation::partner_options(), send).await.map_err(err)?;
+    if conversation::called_coach(&end) {
+        let coach = keyed(coach)?;
+        let raw = llm::run_tools(&client.0, &coach, conversation::coach_request(&conv), conversation::coach_options(), |call| {
+            with_data(&data, conv.language, |d| Ok(conversation::coach_tool(d, &conv, &call.fn_name, &call.fn_arguments)))
+                .unwrap_or_else(|e| format!("rejected: {e}"))
+        })
+        .await
+        .map_err(err)?;
+        let feedback = conversation::parse_feedback(&raw).map_err(err)?;
+        with_db(&db, |c| conversation::add_feedback(c, &id, &feedback, &coach.model, &cards::now(c)?))?;
+        let _ = on_event.send(TurnEvent::Feedback);
+        let req = conversation::with_coach_answer(req, &end, &feedback);
+        reply = llm::stream(&client.0, &partner, req, conversation::partner_options(), send).await.map_err(err)?;
+    }
+    if reply.trim().is_empty() {
+        return Err(format!("{} sent an empty reply", partner.model.model));
+    }
+    with_db(&db, |c| conversation::add_partner(c, &id, &reply, &partner.model, &cards::now(c)?))
+}
+
+#[tauri::command]
 fn languages() -> Vec<LanguageInfo> {
     settings::languages()
 }
@@ -251,6 +358,12 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         set_model,
         list_models,
         test_model,
+        list_conversations,
+        get_conversation,
+        suggest_topics,
+        make_scenario,
+        start_conversation,
+        partner_turn,
     ])
 }
 

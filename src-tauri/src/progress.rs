@@ -14,7 +14,7 @@ pub struct Progress {
     pub longest_streak: u32,
     /// Words whose Recognition card has FSRS stability of at least 21 days.
     pub known_words: u32,
-    /// Conversations with at least one Learner message: 0 until phase 6.
+    /// Conversations with at least one Learner message.
     pub conversations: u32,
     /// The last 30 Study days, ending today.
     pub days: Vec<Day>,
@@ -37,7 +37,6 @@ pub struct Day {
 const KNOWN_STABILITY_DAYS: f64 = 21.0;
 
 /// Ratings per Study day in `language`, oldest first. Signals aren't ratings, so they never count.
-// Phase 6 adds Conversation messages to what makes a Study day.
 fn reviews_per_day(conn: &Connection, language: Language) -> Result<Vec<(i64, u32)>> {
     let day = study_day("r.reviewed_at");
     let mut stmt = conn.prepare(&format!(
@@ -47,12 +46,25 @@ fn reviews_per_day(conn: &Connection, language: Language) -> Result<Vec<(i64, u3
     Ok(stmt.query_map([language.code()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Study days in `language`, oldest first: a Card rated or a Conversation message sent that day.
+fn study_days(conn: &Connection, language: Language) -> Result<Vec<i64>> {
+    let (rated, sent) = (study_day("r.reviewed_at"), study_day("m.sent_at"));
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {rated} AS d FROM review_log r JOIN card c ON c.id = r.card_id JOIN item i ON i.id = c.item_id
+         WHERE i.language = ?1 AND r.source = 'review'
+         UNION
+         SELECT {sent} FROM message m JOIN conversation v ON v.id = m.conversation_id WHERE v.language = ?1 AND m.role = 'learner'
+         ORDER BY d"
+    ))?;
+    Ok(stmt.query_map([language.code()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn stats(conn: &Connection, language: Language, now: &str) -> Result<Progress> {
     let today = day_of(conn, now)?;
     let days = reviews_per_day(conn, language)?;
     // Runs of consecutive Study days, as (last day, length). No freezes.
     let mut runs: Vec<(i64, u32)> = Vec::new();
-    for &(d, _) in &days {
+    for d in study_days(conn, language)? {
         match runs.last_mut() {
             Some((last, len)) if *last == d - 1 => (*last, *len) = (d, *len + 1),
             _ => runs.push((d, 1)),
@@ -87,7 +99,12 @@ pub fn stats(conn: &Connection, language: Language, now: &str) -> Result<Progres
         streak,
         longest_streak: runs.iter().map(|r| r.1).max().unwrap_or(0),
         known_words,
-        conversations: 0,
+        conversations: conn.query_row(
+            "SELECT count(*) FROM conversation v WHERE v.language = ?1
+             AND EXISTS (SELECT 1 FROM message m WHERE m.conversation_id = v.id AND m.role = 'learner')",
+            [language.code()],
+            |r| r.get(0),
+        )?,
         days: chart,
     })
 }
@@ -225,5 +242,28 @@ mod tests {
         assert_eq!(next_card(&conn, Language::Zh, mon).unwrap().card, None);
         let p = stats(&conn, Language::Zh, mon).unwrap();
         assert_eq!((p.days[29].reviews, p.days[29].met), (3, true));
+    }
+
+    #[test]
+    fn a_conversation_message_makes_a_study_day_and_counts_the_conversation() {
+        use crate::conversation::{self, Scenario};
+        let conn = with_starter();
+        crate::settings::set_level(&conn, Language::Zh, "HSK 3.0 band 1").unwrap();
+        let scenario = Scenario { setting: "A café.".into(), partner_role: "the waiter".into(), learner_role: "a guest".into(), goal: String::new() };
+        let m = crate::llm::ModelRef { provider: crate::llm::Provider::Ollama, model: "gemma3".into() };
+        review(&conn, "2026-12-28T10:00:00+01:00", 3);
+        // Tuesday: no ratings, only a Conversation message, so the streak carries on and the chart shows no reviews.
+        let tue = "2026-12-29T10:00:00+01:00";
+        let talked = conversation::start(&conn, Language::Zh, "Coffee", &scenario, tue).unwrap();
+        conversation::add_partner(&conn, &talked, "你好！", &m, tue).unwrap();
+        conversation::add_learner(&conn, &talked, "你好。", tue).unwrap();
+        // Opened but never answered: not a Conversation the tile counts.
+        let idle = conversation::start(&conn, Language::Zh, "Tea", &scenario, tue).unwrap();
+        conversation::add_partner(&conn, &idle, "你好！", &m, tue).unwrap();
+
+        let p = stats(&conn, Language::Zh, "2026-12-29T20:00:00+01:00").unwrap();
+        assert_eq!((p.streak, p.conversations), (2, 1));
+        assert_eq!(p.days[29].reviews, 0);
+        assert_eq!(stats(&conn, Language::Nl, "2026-12-29T20:00:00+01:00").unwrap().conversations, 0, "per language");
     }
 }

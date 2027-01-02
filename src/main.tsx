@@ -5,6 +5,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { Shell } from "@/components/Shell";
 import { Review } from "@/screens/Review";
 import { Conversations } from "@/screens/Conversations";
+import { Conversation } from "@/screens/Conversation";
 import { Cards } from "@/screens/Cards";
 import { ItemDetail } from "@/screens/ItemDetail";
 import { Progress } from "@/screens/Progress";
@@ -22,6 +23,7 @@ const router = createMemoryRouter(
       children: [
         { path: "/review", element: <Review /> },
         { path: "/conversations", element: <Conversations /> },
+        { path: "/conversations/:id", element: <Conversation /> },
         { path: "/cards", element: <Cards /> },
         { path: "/cards/:id", element: <ItemDetail /> },
         { path: "/progress", element: <Progress /> },

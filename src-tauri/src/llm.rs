@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use genai::adapter::AdapterKind;
 use futures_util::StreamExt;
-use genai::chat::{ChatOptions, ChatRequest, ChatResponseFormat, ChatStreamEvent};
+use genai::chat::{ChatMessage, ChatOptions, ChatRequest, ChatResponseFormat, ChatStreamEvent, StreamEnd, ToolCall, ToolResponse};
 use genai::resolver::{AuthData, Endpoint};
 use genai::{Client, ModelIden, ServiceTarget};
 
@@ -38,7 +38,7 @@ impl Provider {
         }
     }
 
-    fn from_code(code: &str) -> Option<Provider> {
+    pub fn from_code(code: &str) -> Option<Provider> {
         Provider::ALL.into_iter().find(|p| p.code() == code)
     }
 
@@ -299,7 +299,25 @@ pub fn keychain_delete(provider: Provider) -> Result<()> {
 }
 
 fn call_error(e: genai::Error) -> Error {
-    Error::Invalid(e.to_string())
+    Error::Invalid(plain_error(&e.to_string()))
+}
+
+/// Known Provider failures in plain words; anything else passes through as is.
+fn plain_error(raw: &str) -> String {
+    let plain = if raw.contains("No endpoints found") {
+        "No OpenRouter server for this model supports what this call needs under your OpenRouter privacy settings. Pick another model, or allow more servers in OpenRouter's privacy settings."
+    } else if raw.contains("'401") {
+        "The Provider rejected the API key. Check it in Settings."
+    } else if raw.contains("'402") {
+        "The Provider account is out of credit."
+    } else if raw.contains("'429") {
+        "The Provider is limiting requests, or the account is out of quota. Wait a moment and retry."
+    } else if raw.contains("error sending request") || raw.contains("Connection refused") {
+        "Couldn't reach the Provider. Check your connection, or that Ollama or LM Studio is running."
+    } else {
+        return raw.to_string();
+    };
+    plain.to_string()
 }
 
 async fn service_target(client: &Client, t: &CallTarget) -> Result<ServiceTarget> {
@@ -312,18 +330,67 @@ async fn service_target(client: &Client, t: &CallTarget) -> Result<ServiceTarget
 }
 
 /// Streams a reply, passing each text chunk to `on_chunk`, and returns the whole text.
-pub async fn stream(client: &Client, t: &CallTarget, req: ChatRequest, opts: ChatOptions, mut on_chunk: impl FnMut(&str)) -> Result<String> {
+pub async fn stream(client: &Client, t: &CallTarget, req: ChatRequest, opts: ChatOptions, on_chunk: impl FnMut(&str)) -> Result<String> {
+    Ok(stream_end(client, t, req, opts, on_chunk).await?.0)
+}
+
+/// Like [`stream`], and also returns the stream's end, which holds any tool calls when the options
+/// ask to capture them.
+pub async fn stream_end(
+    client: &Client,
+    t: &CallTarget,
+    req: ChatRequest,
+    opts: ChatOptions,
+    mut on_chunk: impl FnMut(&str),
+) -> Result<(String, StreamEnd)> {
     let opts = options_for(t.kind, opts);
     let res = client.exec_chat_stream(service_target(client, t).await?, req, Some(&opts)).await.map_err(call_error)?;
     let mut stream = res.stream;
     let mut text = String::new();
+    let mut end = StreamEnd::default();
     while let Some(event) = stream.next().await {
-        if let ChatStreamEvent::Chunk(c) = event.map_err(call_error)? {
-            on_chunk(&c.content);
-            text.push_str(&c.content);
+        match event.map_err(call_error)? {
+            ChatStreamEvent::Chunk(c) => {
+                on_chunk(&c.content);
+                text.push_str(&c.content);
+            }
+            ChatStreamEvent::End(e) => end = e,
+            _ => {}
         }
     }
-    Ok(text)
+    Ok((text, end))
+}
+
+/// One call, not streamed: returns its text.
+pub async fn chat(client: &Client, t: &CallTarget, req: ChatRequest, opts: ChatOptions) -> Result<String> {
+    let opts = options_for(t.kind, opts);
+    let res = client.exec_chat(service_target(client, t).await?, req, Some(&opts)).await.map_err(call_error)?;
+    Ok(res.first_text().unwrap_or_default().to_string())
+}
+
+/// Most rounds of tool calls an agent gets before its run counts as failed.
+const MAX_TOOL_ROUNDS: usize = 8;
+
+/// Calls the model until it answers without tool calls, running each call with `run_tool`. Returns the answer.
+pub async fn run_tools(
+    client: &Client,
+    t: &CallTarget,
+    mut req: ChatRequest,
+    opts: ChatOptions,
+    mut run_tool: impl FnMut(&ToolCall) -> String,
+) -> Result<String> {
+    let opts = options_for(t.kind, opts);
+    let st = service_target(client, t).await?;
+    for _ in 0..MAX_TOOL_ROUNDS {
+        let res = client.exec_chat(st.clone(), req.clone(), Some(&opts)).await.map_err(call_error)?;
+        let calls: Vec<ToolCall> = res.tool_calls().into_iter().cloned().collect();
+        if calls.is_empty() {
+            return Ok(res.first_text().unwrap_or_default().to_string());
+        }
+        let answers: Vec<ToolResponse> = calls.iter().map(|c| ToolResponse::from_tool_call(c, run_tool(c))).collect();
+        req = req.append_message(res.into_assistant_message_for_tool_use().expect("has tool calls")).append_message(ChatMessage::from(answers));
+    }
+    Err(Error::Invalid(format!("{} kept calling tools without answering", t.model.model)))
 }
 
 /// The Test button's one tiny call.
@@ -343,8 +410,11 @@ pub async fn model_names(client: &Client, t: &CallTarget) -> Result<Vec<String>>
 /// Provider-specific request tweaks every call gets.
 fn options_for(kind: AdapterKind, opts: ChatOptions) -> ChatOptions {
     if kind == AdapterKind::OpenRouter && matches!(opts.response_format, Some(ChatResponseFormat::JsonSpec(_))) {
-        // Otherwise OpenRouter may route to a backend that ignores the schema.
-        return opts.with_extra_body(serde_json::json!({"provider": {"require_parameters": true}}));
+        // Otherwise OpenRouter may route to a backend that ignores the schema. require_parameters makes every
+        // parameter mandatory, and some backends (Mistral's) take no temperature, so send none.
+        let mut opts = opts.with_extra_body(serde_json::json!({"provider": {"require_parameters": true}}));
+        opts.temperature = None;
+        return opts;
     }
     opts
 }
@@ -357,6 +427,18 @@ mod tests {
 
     fn status(conn: &Connection, p: Provider) -> ProviderStatus {
         settings(conn).unwrap().providers.into_iter().find(|s| s.provider == p).unwrap()
+    }
+
+    #[test]
+    fn provider_errors_read_in_plain_words() {
+        let or = "Web call failed for model 'm (adapter: OpenRouter)'. Cause: Request failed with status code '404 Not Found'. Response body: {\"error\":{\"message\":\"No endpoints found that can handle the requested parameters.\"}}";
+        assert!(plain_error(or).contains("privacy settings"), "{}", plain_error(or));
+        assert!(plain_error("status code '401 Unauthorized'").contains("API key"));
+        assert_eq!(plain_error("status code '403 Forbidden': flagged"), "status code '403 Forbidden': flagged", "403 is often not the key");
+        assert!(plain_error("status code '402 Payment Required'").contains("credit"));
+        assert!(plain_error("status code '429 Too Many Requests'").contains("Wait"));
+        assert!(plain_error("error sending request: Connection refused").contains("reach"));
+        assert_eq!(plain_error("something else"), "something else");
     }
 
     #[test]
@@ -490,7 +572,8 @@ mod tests {
     fn openrouter_must_honour_a_json_schema() {
         let schema = ChatOptions::default()
             .with_response_format(ChatResponseFormat::JsonSpec(JsonSpec::new("x", serde_json::json!({"type": "object"}))));
-        let body = options_for(AdapterKind::OpenRouter, schema.clone()).extra_body;
+        let body = options_for(AdapterKind::OpenRouter, schema.clone().with_temperature(0.9)).extra_body;
+        assert_eq!(options_for(AdapterKind::OpenRouter, schema.clone().with_temperature(0.9)).temperature, None);
         assert_eq!(body, Some(serde_json::json!({"provider": {"require_parameters": true}})));
 
         assert_eq!(options_for(AdapterKind::OpenRouter, ChatOptions::default()).extra_body, None, "no schema");

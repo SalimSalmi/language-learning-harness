@@ -39,6 +39,20 @@ export const commands = {
 	listModels: (provider: Provider, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_models", { provider }, options),
 	/** One tiny call with the agent's model, streamed over `on_chunk`. Returns the model it used. */
 	testModel: (agent: Agent, onChunk: Channel<string>, options?: InvokeOptions) => __TAURI_INVOKE<ModelRef>("test_model", { agent, onChunk }, options),
+	listConversations: (language: Language, options?: InvokeOptions) => __TAURI_INVOKE<Summary[]>("list_conversations", { language }, options),
+	getConversation: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Conversation_Serialize>("get_conversation", { id }, options),
+	/** 3 topic suggestions from the Level and the last 10 Scenarios. Not saved. */
+	suggestTopics: (language: Language, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("suggest_topics", { language }, options),
+	/** Turns a topic into a Scenario the Learner can edit before starting. Not saved. */
+	makeScenario: (language: Language, topic: string, context: string, options?: InvokeOptions) => __TAURI_INVOKE<Scenario>("make_scenario", { language, topic, context }, options),
+	startConversation: (language: Language, topic: string, scenario: Scenario, options?: InvokeOptions) => __TAURI_INVOKE<string>("start_conversation", { language, topic, scenario }, options),
+	/**
+	 * The Partner's next reply, streamed over `on_event`. With `text`, saves it as the Learner's message first;
+	 * without, answers a message still waiting for its reply, or opens the Conversation. If the Partner calls
+	 * the Coach, its Feedback is saved before the nudge. Failures leave the Learner's message waiting: nothing
+	 * falls back.
+	 */
+	partnerTurn: (id: string, text: string | null, onEvent: Channel<TurnEvent>, options?: InvokeOptions) => __TAURI_INVOKE<null>("partner_turn", { id, text, onEvent }, options),
 };
 
 /** Built-in Tauri events */
@@ -98,6 +112,44 @@ export type AgentModel_Serialize = {
 	chosen: ModelRef | null,
 	/**  What the agent's next call would use, if its Provider is set up. */
 	effective: ModelRef | null,
+};
+
+export type Conversation = Conversation_Serialize | Conversation_Deserialize;
+
+export type Conversation_Deserialize = {
+	id: string,
+	language: Language,
+	topic: string,
+	scenario: Scenario,
+	/**  The Level it started at. */
+	level: string,
+	/**  The due Words given to the Partner, fixed when it started. */
+	dueWords: string[],
+	startedAt: string,
+	messages: Message_Deserialize[],
+	/**
+	 *  The Partner speaks next: there are no messages yet, or the last is the Learner's or Feedback whose
+	 *  nudge never came (the call failed, or the app closed).
+	 */
+	awaitingPartner: boolean,
+};
+
+export type Conversation_Serialize = {
+	id: string,
+	language: Language,
+	topic: string,
+	scenario: Scenario,
+	/**  The Level it started at. */
+	level: string,
+	/**  The due Words given to the Partner, fixed when it started. */
+	dueWords: string[],
+	startedAt: string,
+	messages: Message_Serialize[],
+	/**
+	 *  The Partner speaks next: there are no messages yet, or the last is the Learner's or Feedback whose
+	 *  nudge never came (the call failed, or the app closed).
+	 */
+	awaitingPartner: boolean,
 };
 
 export type Day = {
@@ -268,6 +320,28 @@ export type Lookup_Serialize = {
 	wordId: string | null,
 };
 
+export type Message = Message_Serialize | Message_Deserialize;
+
+export type Message_Deserialize = {
+	id: string,
+	role: Role,
+	text: string,
+	/**  Feedback only: the Coach's plain-English explanation. */
+	explanation?: string | null,
+	/**  Who wrote a Partner or Feedback message; `None` for the Learner's. */
+	model?: ModelRef | null,
+};
+
+export type Message_Serialize = {
+	id: string,
+	role: Role,
+	text: string,
+	/**  Feedback only: the Coach's plain-English explanation. */
+	explanation: string | null,
+	/**  Who wrote a Partner or Feedback message; `None` for the Learner's. */
+	model: ModelRef | null,
+};
+
 /**  A Provider plus a free-text model id: what a call uses, and what gets recorded with its result. */
 export type ModelRef = {
 	provider: Provider,
@@ -281,7 +355,7 @@ export type Progress = {
 	longestStreak: number,
 	/**  Words whose Recognition card has FSRS stability of at least 21 days. */
 	knownWords: number,
-	/**  Conversations with at least one Learner message: 0 until phase 6. */
+	/**  Conversations with at least one Learner message. */
 	conversations: number,
 	/**  The last 30 Study days, ending today. */
 	days: Day[],
@@ -354,6 +428,19 @@ export type ReviewCard_Serialize = {
 	item: Item_Serialize,
 };
 
+export type Role = "partner" | "learner" | 
+/**  The Coach's Feedback: `text` is its corrected version. */
+"feedback";
+
+/**  Built from a topic by the setup call; the Learner can edit it before the Partner speaks first. */
+export type Scenario = {
+	setting: string,
+	partnerRole: string,
+	learnerRole: string,
+	/**  Empty when there's none. */
+	goal: string,
+};
+
 export type Settings = Settings_Serialize | Settings_Deserialize;
 
 export type Settings_Deserialize = {
@@ -379,7 +466,21 @@ export type Span = {
 	lemmas: string[],
 };
 
+export type Summary = {
+	id: string,
+	topic: string,
+	level: string,
+	startedAt: string,
+};
+
 export type Theme = "system" | "light" | "dark";
+
+/**  What the Partner's turn streams to the Conversation screen. */
+export type TurnEvent = 
+/**  More of the Partner's reply. */
+{ kind: "chunk"; text: string } | 
+/**  The Coach's Feedback, now saved. The Partner's nudge streams next, so drop what streamed before it. */
+{ kind: "feedback" };
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

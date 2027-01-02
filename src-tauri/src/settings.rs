@@ -167,6 +167,13 @@ pub fn set_level(conn: &Connection, language: Language, level: &str) -> crate::e
     Ok(())
 }
 
+/// The language's Level label, as prompts get it. A language is opened only once it has one.
+pub fn level(conn: &Connection, language: Language) -> crate::error::Result<String> {
+    let level: Option<String> =
+        conn.query_row("SELECT level FROM language_settings WHERE language = ?1", [language.code()], |r| r.get(0))?;
+    level.ok_or_else(|| crate::error::Error::Invalid("pick a Level in Settings first".into()))
+}
+
 pub fn set_pinyin(conn: &Connection, language: Language, on: bool) -> Result<()> {
     conn.execute(
         "UPDATE language_settings SET pinyin = ?1 WHERE language = ?2",
