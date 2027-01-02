@@ -403,20 +403,23 @@ pub fn parse_scenario(raw: &str) -> Result<Scenario> {
     Ok(Scenario { setting: r.setting, partner_role: r.partner_role, learner_role: r.learner_role, goal: r.goal })
 }
 
+/// Thinking models count their hidden reasoning toward this cap, so it is far above what any reply needs.
+const MAX_TOKENS: u32 = 4096; // older models cap their output at 4096
+
 fn json_options(name: &str, schema: serde_json::Value, temperature: f64) -> ChatOptions {
     ChatOptions::default()
         .with_temperature(temperature)
-        .with_max_tokens(600)
+        .with_max_tokens(MAX_TOKENS)
         .with_response_format(ChatResponseFormat::JsonSpec(JsonSpec::new(name, schema)))
 }
 
 /// Temperatures are hardcoded per agent and not exposed (spec §7), low for the Coach.
 pub fn partner_options() -> ChatOptions {
-    ChatOptions::default().with_temperature(0.7).with_max_tokens(600).with_capture_tool_calls(true).with_capture_content(true)
+    ChatOptions::default().with_temperature(0.7).with_max_tokens(MAX_TOKENS).with_capture_tool_calls(true).with_capture_content(true)
 }
 
 pub fn coach_options() -> ChatOptions {
-    ChatOptions::default().with_temperature(0.2).with_max_tokens(1500)
+    ChatOptions::default().with_temperature(0.2).with_max_tokens(MAX_TOKENS)
 }
 
 /// How many due Words the Partner gets.

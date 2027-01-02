@@ -306,7 +306,7 @@ fn call_error(e: genai::Error) -> Error {
 fn plain_error(raw: &str) -> String {
     let plain = if raw.contains("No endpoints found") {
         "No OpenRouter server for this model supports what this call needs under your OpenRouter privacy settings. Pick another model, or allow more servers in OpenRouter's privacy settings."
-    } else if raw.contains("'401") || raw.contains("'403") {
+    } else if raw.contains("'401") {
         "The Provider rejected the API key. Check it in Settings."
     } else if raw.contains("'402") {
         "The Provider account is out of credit."
@@ -434,6 +434,7 @@ mod tests {
         let or = "Web call failed for model 'm (adapter: OpenRouter)'. Cause: Request failed with status code '404 Not Found'. Response body: {\"error\":{\"message\":\"No endpoints found that can handle the requested parameters.\"}}";
         assert!(plain_error(or).contains("privacy settings"), "{}", plain_error(or));
         assert!(plain_error("status code '401 Unauthorized'").contains("API key"));
+        assert_eq!(plain_error("status code '403 Forbidden': flagged"), "status code '403 Forbidden': flagged", "403 is often not the key");
         assert!(plain_error("status code '402 Payment Required'").contains("credit"));
         assert!(plain_error("status code '429 Too Many Requests'").contains("Wait"));
         assert!(plain_error("error sending request: Connection refused").contains("reach"));

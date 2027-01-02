@@ -263,8 +263,7 @@ async fn partner_turn(
     on_event: Channel<TurnEvent>,
 ) -> CmdResult<()> {
     let (conv, partner, coach) = with_db(&db, |c| {
-        // Resolved first, so a missing model saves nothing.
-        let (partner, coach) = (llm::resolve(c, Agent::Partner)?, llm::resolve(c, Agent::Coach)?);
+        // Saved before anything can fail, so a missing model doesn't lose what the Learner typed: Retry sends it.
         if let Some(text) = &text {
             conversation::add_learner(c, &id, text, &cards::now(c)?)?;
         }
@@ -272,7 +271,7 @@ async fn partner_turn(
         if !conv.awaiting_partner {
             return Err(error::Error::Invalid("it's your turn: the Partner has already replied".into()));
         }
-        Ok((conv, partner, coach))
+        Ok((conv, llm::resolve(c, Agent::Partner)?, llm::resolve(c, Agent::Coach)?))
     })?;
     let partner = keyed(partner)?;
     let err = |e: error::Error| e.to_string();
