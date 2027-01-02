@@ -41,13 +41,16 @@ fn with_db<T>(db: &State<Db>, f: impl FnOnce(&Connection) -> error::Result<T>) -
 
 fn with_data<T>(data: &State<Data>, language: Language, f: impl FnOnce(&LangData) -> error::Result<T>) -> CmdResult<T> {
     let mut open = data.open.lock().map_err(|e| e.to_string())?;
-    if !open.contains_key(&language) {
-        let path = data.dir.join(format!("{}.sqlite", language.code()));
-        let d = LangData::open(&path, language)
-            .map_err(|e| format!("couldn't open the language data at {}: {e}. Build it with scripts/build_langdata.py.", path.display()))?;
-        open.insert(language, d);
-    }
-    f(&open[&language]).map_err(|e| e.to_string())
+    let d = match open.entry(language) {
+        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+        std::collections::hash_map::Entry::Vacant(v) => {
+            let path = data.dir.join(format!("{}.sqlite", language.code()));
+            v.insert(LangData::open(&path, language).map_err(|e| {
+                format!("couldn't open the language data at {}: {e}. Build it with scripts/build_langdata.py.", path.display())
+            })?)
+        }
+    };
+    f(d).map_err(|e| e.to_string())
 }
 
 /// Opens the language's data and, once, prunes a Starter deck imported whole before it was drawn lazily.
@@ -358,6 +361,7 @@ fn accept_proposal(db: State<Db>, data: State<Data>, id: String) -> CmdResult<St
     with_cards(&db, &data, language, |c, d| evaluator::accept(c, d, &id))
 }
 
+/// Dismisses a Proposal: it never becomes an Item.
 #[tauri::command]
 fn dismiss_proposal(db: State<Db>, id: String) -> CmdResult<()> {
     with_db(&db, |c| evaluator::dismiss(c, &id))

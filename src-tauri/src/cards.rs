@@ -565,11 +565,18 @@ pub fn log_lookup(conn: &Connection, language: Language, headword: &str, at: &st
         )
         .optional()?;
     let Some((item_id, card_id)) = found else { return Ok(None) };
-    conn.execute(
-        "INSERT INTO review_log (id, card_id, reviewed_at, source, outcome) VALUES (?1, ?2, ?3, 'dictionary', 'fail')",
-        params![new_id(), card_id, at],
-    )?;
+    log_signal(conn, &card_id, "dictionary", false, at)?;
     Ok(Some(item_id))
+}
+
+/// Appends a signal (`source` is `dictionary` or `evaluator`) to the log. Replay skips it, so it
+/// never changes scheduling (ADR 0002).
+pub(crate) fn log_signal(conn: &Connection, card_id: &str, source: &str, pass: bool, at: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO review_log (id, card_id, reviewed_at, source, outcome) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![new_id(), card_id, at, source, if pass { "pass" } else { "fail" }],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

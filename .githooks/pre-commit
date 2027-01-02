@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs every check before a commit. Switched on by `pnpm install` (the `prepare` script).
+export PATH="$HOME/.cargo/bin:$PATH"
+exec pnpm --silent check

@@ -57,6 +57,7 @@ export const commands = {
 	getProposals: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Proposals_Serialize>("get_proposals", { id }, options),
 	/** Accepts a Proposal, creating its Item (Origin: evaluator). Returns the Item's id. */
 	acceptProposal: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("accept_proposal", { id }, options),
+	/** Dismisses a Proposal: it never becomes an Item. */
 	dismissProposal: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_proposal", { id }, options),
 };
 

@@ -296,9 +296,9 @@ fn log_signal(conn: &Connection, data: &LangData, conv: &Conversation, run: &mut
     if !["recognition", "production"].contains(&direction) {
         return bounce("card_direction is recognition or production");
     }
-    let outcome = match verdict {
-        "success" => "pass",
-        "fail" => "fail",
+    let pass = match verdict {
+        "success" => true,
+        "fail" => false,
         _ => return bounce("verdict is success or fail"),
     };
     let Some(item) = deck_word(conn, data, conv, text)? else {
@@ -308,10 +308,7 @@ fn log_signal(conn: &Connection, data: &LangData, conv: &Conversation, run: &mut
     if !run.signalled.insert(card.clone()) {
         return bounce("already logged a signal for that Word's card this turn");
     }
-    conn.execute(
-        "INSERT INTO review_log (id, card_id, reviewed_at, source, outcome) VALUES (?1, ?2, ?3, 'evaluator', ?4)",
-        params![new_id(), card, at, outcome],
-    )?;
+    crate::cards::log_signal(conn, &card, "evaluator", pass, at)?;
     Ok("ok".into())
 }
 

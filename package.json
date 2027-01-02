@@ -8,7 +8,9 @@
     "build": "tsc && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "check": "tsc --noEmit && vitest run && cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test && cd .. && git diff --exit-code --stat -- src/bindings.ts",
+    "prepare": "git config core.hooksPath .githooks"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.11",

@@ -47,6 +47,10 @@ _Avoid_: Note (alone), annotation
 Where an Item came from: the Starter deck, or the Backlog's dictionary, tutor or evaluator. A Starter deck Word clicked before it was drawn is a dictionary Item.
 _Avoid_: Source (reserved for review-log sources)
 
+**Deck**:
+A Target language's Items that aren't deleted, suspended ones included. "In the deck" means exactly this: a deleted Item can be added or proposed again.
+_Avoid_: Collection, library
+
 **Backlog**:
 New Items the Learner or an agent added, not yet shown. Served before the Starter deck.
 
