@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "tauri": "tauri",
-    "check": "tsc --noEmit && vitest run && cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test && cd .. && git diff --exit-code --stat -- src/bindings.ts",
+    "check": "tsc --noEmit && vitest run && cd src-tauri && cargo clippy -q --all-targets -- -D warnings && cargo test -q && cd .. && git diff --exit-code --stat -- src/bindings.ts",
     "prepare": "git config core.hooksPath .githooks"
   },
   "dependencies": {
